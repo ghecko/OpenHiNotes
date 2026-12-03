@@ -44,7 +44,13 @@ curl -H "Authorization: Bearer ohn_..." \
 
 `oneshot` also takes an optional `language` field (omit it or send `auto` to
 detect the language) and answers with `text`, `segments`, `speakers`,
-`language` and `duration`.
+`language`, `duration` and `timings`.
+
+For dictation, add `-F "align=false"`: with `diarize=false`, VoxHub then skips
+word alignment, which only serves the timestamps, and the text comes back
+sooner. `timings` gives the seconds spent on the request in total and, when
+VoxHub reports them, in each of its stages (`queue` is the wait behind
+another transcription).
 
 ## What a key can and cannot do
 

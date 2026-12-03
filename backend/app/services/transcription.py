@@ -33,6 +33,22 @@ def detect_recording_type(original_filename: str) -> RecordingType:
 
 
 
+def _poll_delay(elapsed: float) -> float:
+    """Seconds to wait before the next VoxHub job poll.
+
+    A dictation is transcribed in a second or two. Polling every 3 s from the
+    start made every short job wait for the next 3 s tick, so poll quickly
+    while a short job can still finish, then fall back to the old pace.
+    """
+    if elapsed < 3:
+        return 0.25
+    if elapsed < 15:
+        return 0.5
+    if elapsed < 60:
+        return 1.0
+    return 3.0
+
+
 async def _call_progress(on_progress, *args):
     """Call a progress callback, awaiting it if it's async."""
     if on_progress is None:
@@ -98,6 +114,7 @@ class TranscriptionService:
         diarize: bool,
         num_speakers: Optional[int],
         context_bias: Optional[list[str]] = None,
+        align: Optional[bool] = None,
     ) -> Dict[str, Union[str, list[str]]]:
         """Form fields shared by the sync and job endpoints.
 
@@ -107,6 +124,9 @@ class TranscriptionService:
         pipeline). ``num_speakers`` is the user's hint from the upload form.
         ``context_bias`` (vocabulary terms) goes out as one repeated form
         field per term, as Mistral's API takes it, when the admin enabled it.
+        ``align=False`` (dictation) asks VoxHub to skip word alignment; it is
+        only sent with diarization off, where VoxHub honours it, and an older
+        VoxHub ignores the unknown field.
         """
         data = {
             "model": cfg["model"],
@@ -123,6 +143,8 @@ class TranscriptionService:
             data["num_speakers"] = str(int(num_speakers))
         if context_bias and cfg.get("context_bias"):
             data["context_bias"] = list(context_bias)
+        if align is False and not diarize:
+            data["align"] = "false"
         return data
 
     @staticmethod
@@ -142,6 +164,7 @@ class TranscriptionService:
         on_job_submitted: Optional[Callable[[str], Any]] = None,
         num_speakers: Optional[int] = None,
         context_bias: Optional[list[str]] = None,
+        align: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Call VoxHub/WhisperX API to transcribe audio file.
 
@@ -154,6 +177,8 @@ class TranscriptionService:
             on_job_submitted: optional callback(job_id) called after job is submitted in job mode.
             num_speakers: optional exact speaker count hint forwarded to pyannote.
             context_bias: vocabulary terms, sent only when voxhub_context_bias is on.
+            align: False asks VoxHub to skip word alignment (dictation: only the
+                text is used). Only sent when diarization is off.
         """
         cfg = await TranscriptionService._resolve_transcription_settings(db)
         headers = TranscriptionService._build_auth_headers(cfg["api_key"])
@@ -162,12 +187,12 @@ class TranscriptionService:
             return await TranscriptionService._transcribe_job_mode(
                 file_path, language, cfg, headers,
                 diarize=diarize, num_speakers=num_speakers, context_bias=context_bias,
-                on_progress=on_progress, on_job_submitted=on_job_submitted,
+                on_progress=on_progress, on_job_submitted=on_job_submitted, align=align,
             )
         else:
             return await TranscriptionService._transcribe_normal_mode(
                 file_path, language, cfg, headers, diarize=diarize, num_speakers=num_speakers,
-                context_bias=context_bias,
+                context_bias=context_bias, align=align,
             )
 
     @staticmethod
@@ -179,13 +204,16 @@ class TranscriptionService:
         diarize: bool = True,
         num_speakers: Optional[int] = None,
         context_bias: Optional[list[str]] = None,
+        align: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Synchronous transcription — single POST, wait for response."""
         url = f"{cfg['api_url']}/v1/audio/transcriptions"
 
         with open(file_path, "rb") as f:
             files = {"file": (Path(file_path).name, f, "audio/mpeg")}
-            data = TranscriptionService._build_request_data(cfg, language, diarize, num_speakers, context_bias)
+            data = TranscriptionService._build_request_data(
+                cfg, language, diarize, num_speakers, context_bias, align
+            )
             data["response_format"] = "verbose_json"
             # Word timestamps (wordalign pipeline): karaoke highlight + word-level
             # speaker splits in the UI. Harmless on the legacy pipeline.
@@ -210,6 +238,7 @@ class TranscriptionService:
         on_progress: Optional[Callable[[str, float, Optional[str]], None]] = None,
         on_job_submitted: Optional[Callable[[str], Any]] = None,
         context_bias: Optional[list[str]] = None,
+        align: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Async VoxHub Job Mode — submit, poll, fetch result.
 
@@ -229,7 +258,9 @@ class TranscriptionService:
 
         with open(file_path, "rb") as f:
             files = {"file": (Path(file_path).name, f, "audio/mpeg")}
-            data = TranscriptionService._build_request_data(cfg, language, diarize, num_speakers, context_bias)
+            data = TranscriptionService._build_request_data(
+                cfg, language, diarize, num_speakers, context_bias, align
+            )
 
             async with httpx.AsyncClient(timeout=60.0, verify=settings.voxhub_ssl_verify) as client:
                 response = await client.post(submit_url, files=files, data=data, headers=headers)
@@ -255,17 +286,25 @@ class TranscriptionService:
         # transcriptions won't be killed as long as VoxHub is making progress.
         poll_url = f"{base}/v1/audio/transcriptions/jobs/{job_id}"
         stale_timeout = 300  # 5 minutes without any change = stale
-        poll_interval = 3
         status = "unknown"
         last_progress = -1.0
         last_stage = None
         last_updated_at = None
-        seconds_since_change = 0
+        seconds_since_change = 0.0
+        elapsed = 0.0
+        # Polls are frequent at first (see _poll_delay); the log line and the
+        # progress callback (a DB write and an SSE event per call) keep their
+        # old pace: on every change, otherwise every 3 s.
+        last_reported = None
+        since_report = 0.0
 
         async with httpx.AsyncClient(timeout=30.0, verify=settings.voxhub_ssl_verify) as client:
             while seconds_since_change < stale_timeout:
+                poll_interval = _poll_delay(elapsed)
                 await asyncio.sleep(poll_interval)
+                elapsed += poll_interval
                 seconds_since_change += poll_interval
+                since_report += poll_interval
 
                 poll_resp = await client.get(poll_url, headers=headers)
                 if poll_resp.status_code != 200:
@@ -285,9 +324,11 @@ class TranscriptionService:
                 chunks_total = status_data.get("chunks_total")
                 if stage == "transcribing" and chunks_done is not None and chunks_total:
                     stage = f"transcribing {chunks_done}/{chunks_total}"
-                logger.info("VoxHub Job %s: status=%s, progress=%.1f%%, stage=%s", job_id, status, progress, stage)
-
-                await _call_progress(on_progress, status, progress, stage)
+                if (status, progress, stage) != last_reported or since_report >= 3:
+                    logger.info("VoxHub Job %s: status=%s, progress=%.1f%%, stage=%s", job_id, status, progress, stage)
+                    await _call_progress(on_progress, status, progress, stage)
+                    last_reported = (status, progress, stage)
+                    since_report = 0.0
 
                 # Reset stale timer on any change
                 if (progress != last_progress or stage != last_stage or status != "processing"

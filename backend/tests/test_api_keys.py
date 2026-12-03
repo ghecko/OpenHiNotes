@@ -119,16 +119,18 @@ def env(tmp_path, monkeypatch):
         return "stored.wav", file.filename
 
     async def fake_transcribe(file_path, **kwargs):
-        return {}
+        seen["transcribe"] = kwargs
+        return {"timings": {"transcribe": 0.5, "total": 0.6}}
 
     monkeypatch.setattr(TranscriptionService, "save_uploaded_file", staticmethod(fake_save))
     monkeypatch.setattr(TranscriptionService, "transcribe_with_voxhub", staticmethod(fake_transcribe))
     monkeypatch.setattr(TranscriptionService, "parse_voxhub_response", staticmethod(
         lambda _r: {"text": "hello world", "segments": [], "speakers": {}, "language": "en", "duration": 1.0}))
 
-    def dictate(headers):
+    def dictate(headers, **form):
         return client.post("/api/transcriptions/oneshot", headers=headers,
-                           files={"file": ("dictation.wav", b"x", "audio/wav")}, data={"diarize": "false"})
+                           files={"file": ("dictation.wav", b"x", "audio/wav")},
+                           data={"diarize": "false", **form})
 
     yield type("Env", (), {
         "client": client, "users": users, "seen": seen, "monkeypatch": monkeypatch,
@@ -192,6 +194,23 @@ def test_a_key_transcribes_as_its_owner(env):
     # The browser keeps working on the same route
     assert env.dictate(env.session("alice")).status_code == 200
     assert env.dictate({}).status_code in (401, 403)
+
+
+def test_dictation_can_skip_alignment_and_gets_timings(env):
+    env.switch(True)
+    key = env.new_key()["key"]
+
+    r = env.dictate(env.bearer(key), align="false")
+    assert r.status_code == 200, r.text
+    assert env.seen["transcribe"]["align"] is False
+    assert env.seen["transcribe"]["diarize"] is False
+    timings = r.json()["timings"]
+    assert timings["total"] >= 0
+    assert timings["voxhub"] == {"transcribe": 0.5, "total": 0.6}
+
+    # Nothing changes for a caller that does not ask (the browser's quick transcription)
+    assert env.dictate(env.session("alice")).status_code == 200
+    assert env.seen["transcribe"]["align"] is True
 
 
 def test_a_key_is_refused_everywhere_else(env):

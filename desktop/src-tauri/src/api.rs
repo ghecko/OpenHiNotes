@@ -174,7 +174,9 @@ impl ApiClient {
             .map_err(|e| ApiError::Unexpected(e.to_string()))?;
         let mut form = reqwest::multipart::Form::new()
             .part("file", file)
-            .text("diarize", "false");
+            .text("diarize", "false")
+            // Only the text is used: skip word alignment on the server
+            .text("align", "false");
         if !language.is_empty() {
             form = form.text("language", language.to_string());
         }

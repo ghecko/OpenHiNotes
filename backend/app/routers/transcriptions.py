@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import time
 import uuid
 from typing import List, Optional
 from pathlib import Path
@@ -2046,6 +2047,7 @@ async def oneshot_transcribe(
     file: UploadFile = File(...),
     language: str = Form(None),
     diarize: bool = Form(True),
+    align: bool = Form(True),
     current_user: User = Depends(get_current_user_or_api_key(SCOPE_TRANSCRIBE)),
     db: AsyncSession = Depends(get_db),
 ):
@@ -2057,7 +2059,13 @@ async def oneshot_transcribe(
 
     The only transcription route that also accepts an API key (scope
     ``transcribe``): this is what the desktop dictation app calls.
+
+    ``align=false`` is for dictation, where only the text is used: with
+    diarization off, VoxHub then skips word alignment, so the segment times
+    are approximate. ``timings`` in the answer gives the seconds spent here
+    in total and, when VoxHub reports them, in each of its stages.
     """
+    started = time.monotonic()
     if not file.filename:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -2087,6 +2095,7 @@ async def oneshot_transcribe(
             diarize=bool(diarize),
             db=db,
             context_bias=glossary.bias_terms(await glossary.terms_for(db, [current_user.id])),
+            align=bool(align),
         )
         parsed = TranscriptionService.parse_voxhub_response(voxhub_response)
         segments = parsed.get("segments") or []
@@ -2119,6 +2128,12 @@ async def oneshot_transcribe(
                     seg["speaker"] = None
             speakers = {}
 
+        voxhub_timings = voxhub_response.get("timings") if isinstance(voxhub_response, dict) else None
+        total = round(time.monotonic() - started, 3)
+        logger.info(
+            "One-shot transcription: %.2fs for %ss of audio (VoxHub stages: %s)",
+            total, parsed.get("duration"), voxhub_timings or "not reported",
+        )
         return {
             "original_filename": original_filename,
             "language": parsed.get("language") or language,
@@ -2126,6 +2141,7 @@ async def oneshot_transcribe(
             "text": parsed.get("text") or "",
             "segments": segments,
             "speakers": speakers,
+            "timings": {"total": total, "voxhub": voxhub_timings},
         }
     except HTTPException:
         raise
