@@ -1,5 +1,7 @@
 //! The icon in the notification area, its menu, and the two windows.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -19,6 +21,10 @@ const TRAY: &str = "main";
 const ICON_IDLE: Image<'static> = include_image!("icons/tray-idle.png");
 const ICON_RECORDING: Image<'static> = include_image!("icons/tray-recording.png");
 const ICON_BUSY: Image<'static> = include_image!("icons/tray-busy.png");
+
+/// Set while the settings window is being created, so a second click during
+/// that time does not start a second one.
+static SETTINGS_OPENING: AtomicBool = AtomicBool::new(false);
 
 /// The menu item whose label follows the state ("Start dictation" / "Stop").
 struct TrayMenu {
@@ -205,6 +211,11 @@ pub fn place_widget(app: &AppHandle) {
     }
 }
 
+/// Shows the settings window, creating it on first use.
+///
+/// The window is built on its own thread. On Windows, building a webview on
+/// the main thread (the tray menu handler, a synchronous command) deadlocks
+/// the event loop: the window comes up blank and can no longer be closed.
 pub fn open_settings(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(SETTINGS) {
         let _ = window.unminimize();
@@ -212,15 +223,23 @@ pub fn open_settings(app: &AppHandle) {
         let _ = window.set_focus();
         return;
     }
-    let built = WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App("settings.html".into()))
-        .title("OpenHiNotes Dictation: settings")
-        .inner_size(460.0, 720.0)
-        .min_inner_size(420.0, 520.0)
-        .resizable(true)
-        .maximizable(false)
-        .center()
-        .build();
-    if let Err(error) = built {
-        eprintln!("Could not open the settings window: {error}");
+    if SETTINGS_OPENING.swap(true, Ordering::SeqCst) {
+        return;
     }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let built =
+            WebviewWindowBuilder::new(&app, SETTINGS, WebviewUrl::App("settings.html".into()))
+                .title("OpenHiNotes Dictation: settings")
+                .inner_size(460.0, 720.0)
+                .min_inner_size(420.0, 520.0)
+                .resizable(true)
+                .maximizable(false)
+                .center()
+                .build();
+        SETTINGS_OPENING.store(false, Ordering::SeqCst);
+        if let Err(error) = built {
+            eprintln!("Could not open the settings window: {error}");
+        }
+    });
 }
