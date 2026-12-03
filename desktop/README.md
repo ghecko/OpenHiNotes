@@ -41,8 +41,10 @@ cargo tauri build
    then you create a key in **Settings > API keys** (one per computer).
 2. Start the app. The Settings window opens: enter the server address and the
    key, then **Test connection** and **Save**.
-3. Windows 11 puts new tray icons in the overflow menu. Drag the microphone
-   icon onto the taskbar to keep it visible.
+3. Windows 11 puts new tray icons in the overflow menu, and an app cannot
+   move its own icon out of it. Drag the microphone icon onto the taskbar
+   once (or turn it on in Settings > Personalization > Taskbar > Other system
+   tray icons) and it stays visible.
 
 ## Use
 
@@ -71,6 +73,10 @@ The tray icon is dark when idle, red while recording, amber while transcribing.
   are held down.
 - **Text**: typed as keystrokes (default), pasted with Ctrl+V, or only copied.
   Line breaks become spaces, so a dictation never presses Enter for you.
+- **Show the small window when the app starts**: turn it off to keep only the
+  tray icon. A click on the icon then shows the window, another click or its
+  `x` hides it; the shortcut works either way and the icon's colour shows the
+  state.
 - **Start with Windows**: registers the exe where it currently is. Turn it off
   and on again after moving the exe.
 

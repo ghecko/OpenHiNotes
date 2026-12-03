@@ -13,6 +13,7 @@ const fields = {
   maxSeconds: $('max-seconds'),
   hotkey: $('hotkey'),
   trailingSpace: $('trailing-space'),
+  showAtStartup: $('show-at-startup'),
   autostart: $('autostart'),
 };
 
@@ -50,6 +51,7 @@ function show(view) {
   setRadio('output', s.output);
   setRadio('tray-click', s.tray_click);
   fields.trailingSpace.checked = s.trailing_space;
+  fields.showAtStartup.checked = s.show_at_startup;
   fields.autostart.checked = view.autostart;
 
   hasSavedKey = Boolean(view.key_hint);
@@ -70,6 +72,7 @@ function collect() {
       tray_click: radio('tray-click') || 'widget',
       max_seconds: Number(fields.maxSeconds.value) || 300,
       trailing_space: fields.trailingSpace.checked,
+      show_at_startup: fields.showAtStartup.checked,
     },
     api_key: fields.apiKey.value,
     autostart: fields.autostart.checked,

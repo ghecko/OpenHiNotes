@@ -60,7 +60,9 @@ pub fn run() {
             }
 
             tray::place_widget(&handle);
-            tray::show_widget(&handle);
+            if settings.show_at_startup {
+                tray::show_widget(&handle);
+            }
             controller::publish(&handle);
 
             // First run: there is nothing to dictate to yet

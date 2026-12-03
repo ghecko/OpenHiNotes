@@ -56,6 +56,9 @@ pub struct Settings {
     pub hotkey_mode: HotkeyMode,
     pub output: OutputMode,
     pub tray_click: TrayClick,
+    /// Show the small window when the app starts. Off = only the tray icon,
+    /// until the icon is clicked.
+    pub show_at_startup: bool,
     /// A recording stops by itself after this long
     pub max_seconds: u32,
     /// Add a space after the text, so two dictations in a row do not stick together
@@ -74,6 +77,7 @@ impl Default for Settings {
             hotkey_mode: HotkeyMode::Toggle,
             output: OutputMode::Type,
             tray_click: TrayClick::Widget,
+            show_at_startup: true,
             max_seconds: 300,
             trailing_space: true,
             widget_position: None,
@@ -191,6 +195,7 @@ mod tests {
         assert_eq!(s.output, OutputMode::Type);
         assert_eq!(s.max_seconds, 300);
         assert!(s.trailing_space);
+        assert!(s.show_at_startup);
     }
 
     #[test]
@@ -227,6 +232,7 @@ mod tests {
             microphone: "HiDock".into(),
             output: OutputMode::Paste,
             hotkey_mode: HotkeyMode::Hold,
+            show_at_startup: false,
             widget_position: Some((-1200, 40)),
             ..Settings::default()
         };
