@@ -53,6 +53,7 @@ cargo tauri build
 | Start or stop a dictation | `Ctrl+Alt+Space`, or click the button in the small window |
 | Cancel while it transcribes | Click the button again |
 | Copy the last text again | Click it in the small window, or tray menu > Copy the last dictation |
+| Send a recording again after a failure | Click "Kept: click to send it again" in the small window, or tray menu > Send the kept recording again |
 | Move the small window | Drag it by its text |
 | Hide the small window | Its `x`. The app stays in the tray; the shortcut keeps working |
 | Open the menu | Right click on the tray icon |
@@ -69,8 +70,14 @@ The tray icon is dark when idle, red while recording, amber while transcribing.
   plugged in; if none matches, the Windows default microphone is used.
 - **Language**: sent to the server. "Detect automatically" works but a fixed
   language is more reliable for short sentences.
-- **Shortcut**: press once to start and once to stop, or record while the keys
-  are held down.
+- **Shortcut**: click the field and press the combination. Press once to start
+  and once to stop, or record while the keys are held down. If another
+  application already owns the combination (the Claude desktop app takes
+  `Ctrl+Alt+Space` by default), the small window and the Settings say so:
+  pick another one, or free it in the other application. A keyboard's
+  dictation key can be mapped to this shortcut (Logi Options+: select the
+  key, then "Keyboard shortcut"); quit this app while you record the
+  combination there, and keep the press-to-start mode.
 - **Text**: typed as keystrokes (default), pasted with Ctrl+V, or only copied.
   Line breaks become spaces, so a dictation never presses Enter for you.
 - **Show the small window when the app starts**: turn it off to keep only the
@@ -91,6 +98,10 @@ key is not in that file: it is in the Windows Credential Manager, under
   the small window says "Copied: press Ctrl+V".
 - A recording stops by itself after 5 minutes (configurable). The server
   transcribes before it answers, so long recordings mean a long wait.
+- If the server cannot be reached, nothing is lost: the recording is kept in
+  memory, the app tries once more by itself, and after that a click sends it
+  again. The same holds when you cancel a wait that drags on. It is kept
+  until a dictation succeeds or the app is closed (it is not written to disk).
 - The exe is not signed: SmartScreen may ask for confirmation the first time,
   and an EDR may notice that it sends keystrokes to other windows.
 - Use `https`. With a plain `http` address to another machine, the key and the

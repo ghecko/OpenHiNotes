@@ -61,9 +61,14 @@
         <h2>Shortcut</h2>
         <label for="hotkey">Start and stop from any application</label>
         <div class="row">
-          <input id="hotkey" type="text" readonly placeholder="Click here, then press the keys" />
+          <input id="hotkey" type="text" readonly placeholder="None: click here, then press the keys" />
           <button type="button" id="hotkey-clear">None</button>
         </div>
+        <p class="hint">
+          Click the field and press the combination. Esc keeps the current one. A combination that another
+          application already owns never reaches this field: if nothing appears, pick another one.
+        </p>
+        <p class="result" id="hotkey-warning" role="status"></p>
 
         <fieldset>
           <label class="choice"><input type="radio" name="hotkey-mode" value="toggle" /> Press to start, press again to stop</label>

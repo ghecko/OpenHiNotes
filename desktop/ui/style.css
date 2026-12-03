@@ -161,8 +161,18 @@ body.widget {
 }
 
 [data-view='result'] #detail,
-[data-view='error'] #grip {
+[data-view='error'] #grip,
+[data-phase='idle'][data-retry='true'] #grip {
   cursor: pointer;
+}
+
+/* A kept recording: its hint takes the second line, the error keeps two */
+[data-phase='idle'][data-retry='true']:not([data-view='result']) #detail {
+  color: var(--teal);
+}
+
+[data-view='error'][data-retry='true'] #title {
+  -webkit-line-clamp: 2;
 }
 
 /* An error has no second line: it may use both */
@@ -286,6 +296,11 @@ body.settings {
   background: var(--page);
   border: 1px solid var(--line);
   border-radius: 6px;
+}
+
+.settings input.listening {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 .settings input:focus-visible,

@@ -38,11 +38,14 @@ function setLine(element, text, tooltip) {
   element.title = tooltip || '';
 }
 
+const RETRY_HINT = 'Kept: click to send it again';
+
 /** Idle with nothing to report: the state the window rests in. */
 function renderReady() {
   body.dataset.view = 'ready';
   setLine(title, 'Ready');
-  setLine(detail, status.hotkey || 'Click the microphone');
+  // A recording whose text never came back is not forgotten
+  setLine(detail, status.can_retry ? RETRY_HINT : status.hotkey || 'Click the microphone');
 }
 
 function render() {
@@ -68,6 +71,7 @@ function render() {
 
   shownLevel = 0;
   meterFill.style.width = '0%';
+  body.dataset.retry = status.can_retry ? 'true' : 'false';
 
   if (!status.configured) {
     body.dataset.view = 'error';
@@ -79,7 +83,7 @@ function render() {
     // Errors stay until the next dictation: they need to be read
     body.dataset.view = 'error';
     setLine(title, status.message, status.message);
-    setLine(detail, '');
+    setLine(detail, status.can_retry ? RETRY_HINT : '');
     return;
   }
   if (status.delivery) {
@@ -92,7 +96,7 @@ function render() {
   if (status.message) {
     body.dataset.view = 'note';
     setLine(title, status.message);
-    setLine(detail, status.hotkey || '');
+    setLine(detail, status.can_retry ? RETRY_HINT : status.hotkey || '');
     resultTimer = setTimeout(renderReady, RESULT_MS);
     return;
   }
@@ -166,10 +170,13 @@ grip.addEventListener('pointerup', endDrag);
 grip.addEventListener('pointercancel', endDrag);
 
 function onGripClick() {
-  if (!status) return;
-  if (body.dataset.view === 'error') {
+  if (!status || status.phase !== 'idle') return;
+  const view = body.dataset.view;
+  if (status.can_retry && view !== 'result') {
+    invoke('retry_dictation');
+  } else if (view === 'error') {
     invoke('open_settings');
-  } else if (body.dataset.view === 'result' && status.last_text) {
+  } else if (view === 'result' && status.last_text) {
     invoke('copy_last_text').then(() => {
       setLine(title, 'Copied');
       clearTimeout(resultTimer);

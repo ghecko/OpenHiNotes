@@ -23,12 +23,20 @@ const ICON_BUSY: Image<'static> = include_image!("icons/tray-busy.png");
 /// The menu item whose label follows the state ("Start dictation" / "Stop").
 struct TrayMenu {
     dictate: MenuItem<tauri::Wry>,
+    retry: MenuItem<tauri::Wry>,
     copy: MenuItem<tauri::Wry>,
     widget: MenuItem<tauri::Wry>,
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let dictate = MenuItem::with_id(app, "dictate", "Start dictation", true, None::<&str>)?;
+    let retry = MenuItem::with_id(
+        app,
+        "retry",
+        "Send the kept recording again",
+        false,
+        None::<&str>,
+    )?;
     let copy = MenuItem::with_id(app, "copy", "Copy the last dictation", false, None::<&str>)?;
     let widget = MenuItem::with_id(app, "widget", "Hide the window", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
@@ -36,7 +44,9 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(
         app,
-        &[&dictate, &copy, &widget, &settings, &separator, &quit],
+        &[
+            &dictate, &retry, &copy, &widget, &settings, &separator, &quit,
+        ],
     )?;
 
     TrayIconBuilder::with_id(TRAY)
@@ -46,6 +56,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "dictate" => controller::toggle(app),
+            "retry" => controller::retry(app),
             "copy" => {
                 if let Some(text) = app.state::<Controller>().last_text() {
                     let _ = inject::deliver(&text, OutputMode::Clipboard);
@@ -74,6 +85,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 
     app.manage(TrayMenu {
         dictate,
+        retry,
         copy,
         widget,
     });
@@ -98,6 +110,9 @@ pub fn refresh(app: &AppHandle, status: &Status) {
     if let Some(menu) = app.try_state::<TrayMenu>() {
         let _ = menu.dictate.set_text(action);
         let _ = menu.copy.set_enabled(status.last_text.is_some());
+        let _ = menu
+            .retry
+            .set_enabled(status.can_retry && status.phase == Phase::Idle);
     }
     refresh_widget_item(app);
 }

@@ -26,6 +26,24 @@ pub fn cancel_dictation(app: AppHandle) {
     controller::cancel(&app);
 }
 
+/// Send again the recording whose text never came back.
+#[tauri::command]
+pub fn retry_dictation(app: AppHandle) {
+    controller::retry(&app);
+}
+
+/// The Settings window is about to record a new shortcut.
+#[tauri::command]
+pub fn pause_hotkey(app: AppHandle) {
+    hotkey::pause(&app);
+}
+
+#[tauri::command]
+pub fn resume_hotkey(app: AppHandle) {
+    hotkey::resume(&app);
+    controller::publish(&app);
+}
+
 /// Put the last dictation in the clipboard again.
 #[tauri::command]
 pub fn copy_last_text(controller: State<'_, Controller>) -> Result<(), String> {
@@ -77,6 +95,9 @@ pub struct SettingsView {
     settings: Settings,
     /// Start of the saved key ("ohn_AbC123…"), None when there is none
     key_hint: Option<String>,
+    /// False when the saved shortcut could not be registered (another
+    /// application owns it)
+    hotkey_active: bool,
     autostart: bool,
     version: &'static str,
 }
@@ -86,6 +107,7 @@ fn settings_view(app: &AppHandle) -> SettingsView {
     SettingsView {
         settings: controller.settings(),
         key_hint: controller.api_key().as_deref().map(config::key_hint),
+        hotkey_active: controller.hotkey_active(),
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         version: env!("CARGO_PKG_VERSION"),
     }

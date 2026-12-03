@@ -32,6 +32,9 @@ pub fn run() {
             commands::get_status,
             commands::toggle_dictation,
             commands::cancel_dictation,
+            commands::retry_dictation,
+            commands::pause_hotkey,
+            commands::resume_hotkey,
             commands::copy_last_text,
             commands::open_settings,
             commands::close_settings,
@@ -54,9 +57,13 @@ pub fn run() {
             focus::start_tracking();
 
             let settings = handle.state::<Controller>().settings();
-            if let Err(error) = hotkey::apply(&handle, "", &settings.hotkey) {
-                // Not fatal: the tray icon and the button still work
-                eprintln!("{error}");
+            if hotkey::apply(&handle, "", &settings.hotkey).is_err() {
+                // Not fatal: the tray icon and the button still work. Shown in
+                // the small window, where a click opens the settings.
+                handle.state::<Controller>().report_error(format!(
+                    "{} is taken by another app. Click to change it.",
+                    settings.hotkey
+                ));
             }
 
             tray::place_widget(&handle);

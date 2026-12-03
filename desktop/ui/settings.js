@@ -18,6 +18,8 @@ const fields = {
 };
 
 let hasSavedKey = false;
+/** The shortcut the form holds. The field shows it, or "Press the keys…" while it listens. */
+let hotkey = '';
 
 const radio = (name) => form.querySelector(`input[name="${name}"]:checked`)?.value;
 function setRadio(name, value) {
@@ -46,7 +48,15 @@ function show(view) {
   fields.microphone.value = s.microphone;
   setSelect(fields.language, s.language, s.language);
   setSelect(fields.maxSeconds, s.max_seconds, `${s.max_seconds} seconds`);
-  fields.hotkey.value = s.hotkey;
+  hotkey = s.hotkey;
+  fields.hotkey.value = hotkey;
+  say(
+    $('hotkey-warning'),
+    hotkey && !view.hotkey_active
+      ? `${hotkey} is not active: another application already uses it. Choose another shortcut.`
+      : '',
+    'warning',
+  );
   setRadio('hotkey-mode', s.hotkey_mode);
   setRadio('output', s.output);
   setRadio('tray-click', s.tray_click);
@@ -66,7 +76,7 @@ function collect() {
       server_url: fields.serverUrl.value,
       microphone: fields.microphone.value,
       language: fields.language.value,
-      hotkey: fields.hotkey.value,
+      hotkey,
       hotkey_mode: radio('hotkey-mode') || 'toggle',
       output: radio('output') || 'type',
       tray_click: radio('tray-click') || 'widget',
@@ -139,6 +149,32 @@ function keyName(code) {
   return code;
 }
 
+function heldModifiers(event) {
+  const parts = [];
+  if (event.ctrlKey) parts.push('Ctrl');
+  if (event.altKey) parts.push('Alt');
+  if (event.shiftKey) parts.push('Shift');
+  if (event.metaKey) parts.push('Super');
+  return parts;
+}
+
+// The field listens from the moment it has the focus. Meanwhile the app lets
+// go of its own shortcut, so the current combination can be pressed again
+// without starting a dictation.
+fields.hotkey.addEventListener('focus', () => {
+  fields.hotkey.classList.add('listening');
+  fields.hotkey.value = '';
+  fields.hotkey.placeholder = 'Press the keys…';
+  invoke('pause_hotkey');
+});
+
+fields.hotkey.addEventListener('blur', () => {
+  fields.hotkey.classList.remove('listening');
+  fields.hotkey.placeholder = 'None: click here, then press the keys';
+  fields.hotkey.value = hotkey;
+  invoke('resume_hotkey');
+});
+
 fields.hotkey.addEventListener('keydown', (event) => {
   if (event.key === 'Tab') return; // keep keyboard navigation working
   event.preventDefault();
@@ -146,21 +182,24 @@ fields.hotkey.addEventListener('keydown', (event) => {
     fields.hotkey.blur();
     return;
   }
-  if (!event.ctrlKey && !event.altKey && !event.metaKey && (event.key === 'Backspace' || event.key === 'Delete')) {
-    fields.hotkey.value = '';
+  const modifiers = heldModifiers(event);
+  if (MODIFIER_KEYS.has(event.key) || !event.code) {
+    // Show what is held so far: "Ctrl+Alt+…"
+    fields.hotkey.placeholder = modifiers.length ? `${modifiers.join('+')}+…` : 'Press the keys…';
     return;
   }
-  if (MODIFIER_KEYS.has(event.key) || !event.code) return;
-  const parts = [];
-  if (event.ctrlKey) parts.push('Ctrl');
-  if (event.altKey) parts.push('Alt');
-  if (event.shiftKey) parts.push('Shift');
-  if (event.metaKey) parts.push('Super');
-  parts.push(keyName(event.code));
-  fields.hotkey.value = parts.join('+');
+  hotkey = [...modifiers, keyName(event.code)].join('+');
+  fields.hotkey.blur();
+});
+
+fields.hotkey.addEventListener('keyup', (event) => {
+  if (!fields.hotkey.classList.contains('listening')) return;
+  const modifiers = heldModifiers(event);
+  fields.hotkey.placeholder = modifiers.length ? `${modifiers.join('+')}+…` : 'Press the keys…';
 });
 
 $('hotkey-clear').addEventListener('click', () => {
+  hotkey = '';
   fields.hotkey.value = '';
 });
 

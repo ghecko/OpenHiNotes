@@ -1,10 +1,15 @@
 //! The dictation itself: idle, recording, transcribing, and back to idle.
 //!
 //! Everything that can start or stop a dictation (hotkey, tray icon, the
-//! button in the small window) goes through `toggle`, `start`, `stop` and
-//! `cancel`. Each change of state is sent to the windows as a `status` event
-//! and mirrored on the tray icon.
+//! button in the small window) goes through `toggle`, `start`, `stop`,
+//! `cancel` and `retry`. Each change of state is sent to the windows as a
+//! `status` event and mirrored on the tray icon.
+//!
+//! A recording is never thrown away because the server could not be reached:
+//! from the moment it is sent it is kept in memory until its text has come
+//! back, so it can be sent again after a failure or a cancelled wait.
 
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -13,7 +18,7 @@ use serde::Serialize;
 use tauri::async_runtime::{self, JoinHandle};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::api::ApiClient;
+use crate::api::{ApiClient, ApiError};
 use crate::audio::Recorder;
 use crate::config::{self, OutputMode, Settings};
 use crate::inject::{self, Delivery};
@@ -27,6 +32,8 @@ const SILENCE_PEAK: f32 = 0.003;
 const DEBOUNCE: Duration = Duration::from_millis(250);
 /// An opened microphone that has sent nothing after this long never will
 const MIC_START_TIMEOUT: Duration = Duration::from_secs(4);
+/// Pause before the one automatic new attempt after a connection error
+const RETRY_DELAY: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -42,6 +49,8 @@ pub struct Status {
     pub phase: Phase,
     /// A server address and an API key are set
     pub configured: bool,
+    /// The shortcut in effect. Empty when there is none, or when another
+    /// application already owns the one in the settings.
     pub hotkey: String,
     /// Microphone in use, or used last
     pub device: Option<String>,
@@ -51,6 +60,8 @@ pub struct Status {
     /// Text of the last dictation, to copy it again
     pub last_text: Option<String>,
     pub delivery: Option<Delivery>,
+    /// A recording was sent but its text never came back: it can be sent again
+    pub can_retry: bool,
 }
 
 /// Sent several times a second while recording.
@@ -68,6 +79,8 @@ struct Inner {
     config_dir: PathBuf,
     settings: Settings,
     api_key: Option<String>,
+    /// The shortcut of the settings is registered with the system
+    hotkey_active: bool,
     phase: Phase,
     recorder: Option<Recorder>,
     /// Goes up at every start, stop and cancel. Background work remembers the
@@ -79,6 +92,10 @@ struct Inner {
     is_error: bool,
     last_text: Option<String>,
     delivery: Option<Delivery>,
+    /// The last recording that was sent and whose text has not come back (a
+    /// WAV file). Cleared when a transcription succeeds, replaced when a
+    /// newer recording is sent.
+    pending: Option<Vec<u8>>,
     last_press: Option<Instant>,
 }
 
@@ -87,18 +104,29 @@ impl Inner {
         Status {
             phase: self.phase,
             configured: !self.settings.server_url.is_empty() && self.api_key.is_some(),
-            hotkey: self.settings.hotkey.clone(),
+            hotkey: if self.hotkey_active {
+                self.settings.hotkey.clone()
+            } else {
+                String::new()
+            },
             device: self.device.clone(),
             message: self.message.clone(),
             is_error: self.is_error,
             last_text: self.last_text.clone(),
             delivery: self.delivery,
+            can_retry: self.pending.is_some(),
         }
     }
 
     fn note(&mut self, message: impl Into<String>, is_error: bool) {
         self.message = Some(message.into());
         self.is_error = is_error;
+        self.delivery = None;
+    }
+
+    fn clear_note(&mut self) {
+        self.message = None;
+        self.is_error = false;
         self.delivery = None;
     }
 }
@@ -115,6 +143,7 @@ impl Controller {
                 config_dir,
                 settings,
                 api_key: config::load_api_key(),
+                hotkey_active: false,
                 phase: Phase::Idle,
                 recorder: None,
                 generation: 0,
@@ -124,6 +153,7 @@ impl Controller {
                 is_error: false,
                 last_text: None,
                 delivery: None,
+                pending: None,
                 last_press: None,
             }),
         }
@@ -145,6 +175,20 @@ impl Controller {
         self.inner.lock().unwrap().last_text.clone()
     }
 
+    pub fn hotkey_active(&self) -> bool {
+        self.inner.lock().unwrap().hotkey_active
+    }
+
+    pub fn set_hotkey_active(&self, active: bool) {
+        self.inner.lock().unwrap().hotkey_active = active;
+    }
+
+    /// Show a problem that did not come from a dictation (the shortcut could
+    /// not be registered at startup).
+    pub fn report_error(&self, message: String) {
+        self.inner.lock().unwrap().note(message, true);
+    }
+
     /// Replace the settings and save them. `new_key` Some = also replace the key.
     pub fn apply_settings(
         &self,
@@ -160,8 +204,7 @@ impl Controller {
         inner.settings = settings;
         if inner.is_error {
             // The error on screen was probably about what was just fixed
-            inner.message = None;
-            inner.is_error = false;
+            inner.clear_note();
         }
         Ok(())
     }
@@ -233,9 +276,7 @@ pub fn start(app: &AppHandle) {
                     inner.recorder = Some(recorder);
                     inner.phase = Phase::Recording;
                     inner.generation += 1;
-                    inner.message = None;
-                    inner.is_error = false;
-                    inner.delivery = None;
+                    inner.clear_note();
                     Some((inner.generation, inner.settings.max_seconds))
                 }
                 Err(message) => {
@@ -323,8 +364,47 @@ pub fn stop(app: &AppHandle) {
 
     let (recorder, generation, settings, key) = job;
     let task_app = app.clone();
+    run(app, generation, async move {
+        record_and_send(&task_app, generation, recorder, &settings, &key).await
+    });
+}
+
+/// Send the kept recording again (its first attempt failed).
+pub fn retry(app: &AppHandle) {
+    let job = {
+        let state = controller(app);
+        let mut inner = state.inner.lock().unwrap();
+        if inner.phase != Phase::Idle {
+            return;
+        }
+        // A copy is sent: the recording stays kept until its text is back
+        let Some(wav) = inner.pending.clone() else {
+            return;
+        };
+        inner.phase = Phase::Transcribing;
+        inner.generation += 1;
+        inner.clear_note();
+        (
+            wav,
+            inner.generation,
+            inner.settings.clone(),
+            inner.api_key.clone().unwrap_or_default(),
+        )
+    };
+    publish(app);
+
+    let (wav, generation, settings, key) = job;
+    let task_app = app.clone();
+    run(app, generation, async move {
+        send(&task_app, generation, wav, &settings, &key).await
+    });
+}
+
+/// Run one transcription in the background and record how it ended.
+fn run(app: &AppHandle, generation: u64, work: impl Future<Output = Outcome> + Send + 'static) {
+    let task_app = app.clone();
     let task = async_runtime::spawn(async move {
-        let outcome = transcribe(&task_app, generation, recorder, &settings, &key).await;
+        let outcome = work.await;
         finish(&task_app, generation, outcome);
     });
     let state = controller(app);
@@ -334,53 +414,86 @@ pub fn stop(app: &AppHandle) {
     }
 }
 
-/// How a dictation ended when nothing went wrong.
+/// How a dictation ended.
 enum Outcome {
-    Text {
-        text: String,
-        delivery: Delivery,
-    },
-    /// Nothing to type, and why ("Too short")
-    Nothing(String),
+    /// The server answered with text, and it was delivered
+    Text { text: String, delivery: Delivery },
+    /// The server answered: there was nothing to transcribe
+    Empty,
+    /// Nothing was sent, and why ("Too short")
+    Skipped(String),
+    /// It failed, and why. If the recording had been sent, it is still kept.
+    Failed(String),
 }
 
-async fn transcribe(
+async fn record_and_send(
     app: &AppHandle,
     generation: u64,
     recorder: Recorder,
     settings: &Settings,
     key: &str,
-) -> Result<Outcome, String> {
+) -> Outcome {
     let device = recorder.device_name.clone();
-    let recording = async_runtime::spawn_blocking(move || recorder.stop())
-        .await
-        .map_err(|e| format!("The recording failed: {e}"))??;
+    let recording = match async_runtime::spawn_blocking(move || recorder.stop()).await {
+        Ok(Ok(recording)) => recording,
+        Ok(Err(message)) => return Outcome::Failed(message),
+        Err(error) => return Outcome::Failed(format!("The recording failed: {error}")),
+    };
 
     if recording.seconds() < MIN_SECONDS {
-        return Ok(Outcome::Nothing("Too short".into()));
+        return Outcome::Skipped("Too short".into());
     }
     if recording.peak() < SILENCE_PEAK {
-        return Err(format!("No sound from \"{device}\": is it muted?"));
+        return Outcome::Failed(format!("No sound from \"{device}\": is it muted?"));
     }
+    send(app, generation, recording.to_wav(), settings, key).await
+}
 
-    let client = ApiClient::new(&settings.server_url, key).map_err(|e| e.to_string())?;
-    let transcript = client
-        .transcribe(recording.to_wav(), &settings.language)
-        .await
-        .map_err(|e| e.to_string())?;
+/// Have one recording transcribed and deliver its text.
+async fn send(
+    app: &AppHandle,
+    generation: u64,
+    wav: Vec<u8>,
+    settings: &Settings,
+    key: &str,
+) -> Outcome {
+    // Kept from now until its text is back: a failure, a cancelled wait or
+    // a lost connection must not cost the user what they said
+    controller(app).inner.lock().unwrap().pending = Some(wav.clone());
+
+    let client = match ApiClient::new(&settings.server_url, key) {
+        Ok(client) => client,
+        Err(error) => return Outcome::Failed(error.to_string()),
+    };
+
+    let mut retried = false;
+    let transcript = loop {
+        match client.transcribe(wav.clone(), &settings.language).await {
+            Ok(transcript) => break transcript,
+            // The connection dropped for a moment (Wi-Fi roaming, a VPN
+            // reconnecting): one more attempt before bothering the user. Not
+            // after a timeout, which already took minutes.
+            Err(ApiError::Network(_)) if !retried => {
+                retried = true;
+                tokio::time::sleep(RETRY_DELAY).await;
+            }
+            Err(error) => return Outcome::Failed(error.to_string()),
+        }
+    };
+
     let text = inject::normalize(&transcript.text, settings.trailing_space);
     if text.is_empty() {
-        return Ok(Outcome::Nothing("Nothing was heard".into()));
+        return Outcome::Empty;
     }
 
     // Cancelled while the server was working: do not type anything
     if controller(app).inner.lock().unwrap().generation != generation {
-        return Ok(Outcome::Nothing(String::new()));
+        return Outcome::Skipped(String::new());
     }
 
     let mode = settings.output;
     let typed = text.clone();
-    let delivery = async_runtime::spawn_blocking(move || {
+    let delivered = async_runtime::spawn_blocking(move || {
         // No application window to type into (only this app or the taskbar is
         // in front): keep the text in the clipboard instead
         let mode = if mode != OutputMode::Clipboard && !focus::restore() {
@@ -390,16 +503,19 @@ async fn transcribe(
         };
         inject::deliver(&typed, mode)
     })
-    .await
-    .map_err(|e| format!("Could not type the text: {e}"))??;
+    .await;
 
-    Ok(Outcome::Text {
-        text: text.trim_end().to_string(),
-        delivery,
-    })
+    match delivered {
+        Ok(Ok(delivery)) => Outcome::Text {
+            text: text.trim_end().to_string(),
+            delivery,
+        },
+        Ok(Err(message)) => Outcome::Failed(message),
+        Err(error) => Outcome::Failed(format!("Could not type the text: {error}")),
+    }
 }
 
-fn finish(app: &AppHandle, generation: u64, outcome: Result<Outcome, String>) {
+fn finish(app: &AppHandle, generation: u64, outcome: Outcome) {
     {
         let state = controller(app);
         let mut inner = state.inner.lock().unwrap();
@@ -409,14 +525,18 @@ fn finish(app: &AppHandle, generation: u64, outcome: Result<Outcome, String>) {
         inner.phase = Phase::Idle;
         inner.task = None;
         match outcome {
-            Ok(Outcome::Text { text, delivery }) => {
+            Outcome::Text { text, delivery } => {
                 inner.last_text = Some(text);
-                inner.message = None;
-                inner.is_error = false;
+                inner.clear_note();
                 inner.delivery = Some(delivery);
+                inner.pending = None;
             }
-            Ok(Outcome::Nothing(reason)) => inner.note(reason, false),
-            Err(message) => inner.note(message, true),
+            Outcome::Empty => {
+                inner.pending = None;
+                inner.note("Nothing was heard", false);
+            }
+            Outcome::Skipped(reason) => inner.note(reason, false),
+            Outcome::Failed(message) => inner.note(message, true),
         }
     }
     publish(app);
@@ -438,7 +558,9 @@ fn fail(app: &AppHandle, generation: u64, message: String) {
     publish(app);
 }
 
-/// Drop the recording, or the transcription in progress. Nothing is typed.
+/// Drop the recording in progress, or stop waiting for a transcription.
+/// Nothing is typed. A recording that was already sent stays kept, so a
+/// wait cancelled because the server hangs can be followed by a new attempt.
 pub fn cancel(app: &AppHandle) {
     {
         let state = controller(app);

@@ -37,24 +37,54 @@ pub fn parse(text: &str) -> Result<Option<Shortcut>, String> {
 pub fn apply(app: &AppHandle, previous: &str, wanted: &str) -> Result<(), String> {
     let new = parse(wanted)?;
     let old = parse(previous).ok().flatten();
-    if new == old && new.is_some_and(|s| app.global_shortcut().is_registered(s)) {
+    let shortcuts = app.global_shortcut();
+    let controller = app.state::<Controller>();
+
+    if new == old && new.is_some_and(|s| shortcuts.is_registered(s)) {
+        controller.set_hotkey_active(true);
         return Ok(());
     }
     if let Some(old) = old {
-        let _ = app.global_shortcut().unregister(old);
+        let _ = shortcuts.unregister(old);
     }
-    if let Some(new) = new {
-        if let Err(error) = app.global_shortcut().register(new) {
-            if let Some(old) = old {
-                let _ = app.global_shortcut().register(old);
-            }
-            return Err(format!(
-                "Could not take \"{}\": another application may already use it ({error})",
-                wanted.trim()
-            ));
+    let Some(new) = new else {
+        controller.set_hotkey_active(false);
+        return Ok(());
+    };
+    if shortcuts.register(new).is_ok() {
+        controller.set_hotkey_active(true);
+        return Ok(());
+    }
+    // Registration only fails when the combination is already taken
+    let restored = old.is_some_and(|old| shortcuts.register(old).is_ok());
+    controller.set_hotkey_active(restored);
+    Err(format!(
+        "\"{}\" is already used by another application: choose another shortcut",
+        wanted.trim()
+    ))
+}
+
+/// Let go of the shortcut while the Settings window records a new one:
+/// otherwise pressing the current combination there would start a dictation
+/// instead of reaching the field.
+pub fn pause(app: &AppHandle) {
+    let settings = app.state::<Controller>().settings();
+    if let Ok(Some(current)) = parse(&settings.hotkey) {
+        let _ = app.global_shortcut().unregister(current);
+    }
+}
+
+/// Take the saved shortcut back after `pause`.
+pub fn resume(app: &AppHandle) {
+    let controller = app.state::<Controller>();
+    let active = match parse(&controller.settings().hotkey) {
+        Ok(Some(current)) => {
+            let shortcuts = app.global_shortcut();
+            shortcuts.is_registered(current) || shortcuts.register(current).is_ok()
         }
-    }
-    Ok(())
+        _ => false,
+    };
+    controller.set_hotkey_active(active);
 }
 
 /// Called by the plugin whenever the registered shortcut is pressed or released.

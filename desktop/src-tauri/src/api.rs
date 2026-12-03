@@ -36,8 +36,10 @@ pub struct Transcript {
 pub enum ApiError {
     /// No server URL or no key yet
     NotConfigured(String),
-    /// The server could not be reached (DNS, TLS, refused, timeout)
+    /// The server could not be reached (DNS, TLS, connection refused or cut)
     Network(String),
+    /// The server was reached but did not answer in time
+    Timeout(String),
     /// 401: unknown, revoked or expired key
     Unauthorized(String),
     /// 403: keys turned off, missing scope, inactive user
@@ -51,9 +53,10 @@ pub enum ApiError {
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ApiError::NotConfigured(m) | ApiError::Network(m) | ApiError::Unexpected(m) => {
-                f.write_str(m)
-            }
+            ApiError::NotConfigured(m)
+            | ApiError::Network(m)
+            | ApiError::Timeout(m)
+            | ApiError::Unexpected(m) => f.write_str(m),
             ApiError::Unauthorized(detail) => {
                 write!(f, "The server refused the API key ({detail})")
             }
@@ -198,7 +201,7 @@ impl ApiClient {
             .and_then(|u| u.host_str().map(str::to_string))
             .unwrap_or_else(|| self.base.clone());
         if e.is_timeout() {
-            ApiError::Network(format!("{host} did not answer in time"))
+            ApiError::Timeout(format!("{host} did not answer in time"))
         } else if e.is_connect() {
             ApiError::Network(format!("Could not connect to {host}: {}", root_cause(&e)))
         } else {

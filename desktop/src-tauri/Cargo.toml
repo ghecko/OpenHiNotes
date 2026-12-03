@@ -36,6 +36,8 @@ cpal = "0.18"
 # private CA or a corporate TLS proxy just works) and needs no C toolchain.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "multipart", "json"] }
 arboard = { version = "3", default-features = false }
+# Only for the pause before a retry; tokio is already there through Tauri
+tokio = { version = "1", features = ["time"] }
 
 [target.'cfg(windows)'.dependencies]
 # The API key lives in the Windows Credential Manager
