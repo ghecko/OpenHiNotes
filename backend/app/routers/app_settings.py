@@ -24,6 +24,10 @@ CONFIGURABLE_KEYS = {
         "description": "Keep the (encrypted) voice embedding of every diarized speaker with its transcription, so a speaker can later be saved as a voice profile without the audio",
         "default_from_env": "",
     },
+    "api_keys_enabled": {
+        "description": "Let users create API keys for apps outside the browser (desktop dictation). Keys only work on the routes that accept them; turning this off refuses every existing key",
+        "default_from_env": "",
+    },
     "voxhub_api_url": {
         "description": "VoxHub API base URL (e.g. http://server:8000)",
         "default_from_env": "voxhub_api_url",
@@ -211,7 +215,11 @@ async def get_settings(
 
 # ── Feature Flags (readable by all authenticated users) ──────────────
 
-FEATURE_FLAG_KEYS = {"voice_fingerprinting_enabled", "speaker_embedding_retention_enabled"}
+FEATURE_FLAG_KEYS = {
+    "voice_fingerprinting_enabled",
+    "speaker_embedding_retention_enabled",
+    "api_keys_enabled",
+}
 
 
 @router.get("/features")

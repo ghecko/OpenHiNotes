@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react';
 import { Layout } from '@/components/Layout';
 import { settingsApi } from '@/api/settings';
 import { voiceProfilesApi } from '@/api/voiceProfiles';
-import { Server, Fingerprint, Users, CheckCircle, AlertCircle } from 'lucide-react';
+import { Server, Fingerprint, Users, KeyRound, CheckCircle, AlertCircle } from 'lucide-react';
+import { AdminApiKeysList } from '@/components/ApiKeysCard';
 
 export function FeatureSettings({ embedded }: { embedded?: boolean }) {
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -24,6 +25,10 @@ export function FeatureSettings({ embedded }: { embedded?: boolean }) {
   // Groups
   const [allowUserGroupCreation, setAllowUserGroupCreation] = useState(false);
   const [savingGroups, setSavingGroups] = useState(false);
+
+  // API keys
+  const [apiKeysEnabled, setApiKeysEnabled] = useState(false);
+  const [savingApiKeys, setSavingApiKeys] = useState(false);
 
   useEffect(() => {
     loadAudio();
@@ -47,6 +52,8 @@ export function FeatureSettings({ embedded }: { embedded?: boolean }) {
       setVoiceFingerprintingEnabled(setting?.value?.toLowerCase() === 'true');
       const retention = data.find((s) => s.key === 'speaker_embedding_retention_enabled');
       setRetentionEnabled(retention?.value?.toLowerCase() === 'true');
+      const apiKeys = data.find((s) => s.key === 'api_keys_enabled');
+      setApiKeysEnabled(apiKeys?.value?.toLowerCase() === 'true');
     } catch {
       // ignore
     }
@@ -145,6 +152,23 @@ export function FeatureSettings({ embedded }: { embedded?: boolean }) {
       setMessage({ type: 'error', text: 'Failed to update group creation setting' });
     } finally {
       setSavingGroups(false);
+    }
+  };
+
+  const handleToggleApiKeys = async () => {
+    setSavingApiKeys(true);
+    try {
+      const newValue = !apiKeysEnabled;
+      await settingsApi.updateSetting('api_keys_enabled', newValue ? 'true' : 'false');
+      setApiKeysEnabled(newValue);
+      setMessage({
+        type: 'success',
+        text: `API keys ${newValue ? 'enabled' : 'disabled (existing keys are refused until you enable them again)'}`,
+      });
+    } catch {
+      setMessage({ type: 'error', text: 'Failed to update API keys setting' });
+    } finally {
+      setSavingApiKeys(false);
     }
   };
 
@@ -293,6 +317,34 @@ export function FeatureSettings({ embedded }: { embedded?: boolean }) {
             onClick={handleToggleUserGroupCreation}
             disabled={savingGroups}
           />
+        </div>
+      </div>
+
+      {/* API keys */}
+      <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-6">
+        <div className="flex items-center gap-2 mb-4">
+          <KeyRound className="w-5 h-5 text-gray-500" />
+          <h3 className="text-lg font-semibold text-gray-900 dark:text-white">API Keys</h3>
+        </div>
+        <div className="flex items-center justify-between">
+          <div>
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+              Allow users to create API keys
+            </label>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+              When enabled, users can create keys in their settings for apps outside the browser,
+              such as the desktop dictation app. A key can only send audio and get the text back:
+              it cannot read transcriptions, change an account or reach admin pages. Disabling
+              this refuses every existing key at once without deleting it.
+            </p>
+          </div>
+          <Toggle enabled={apiKeysEnabled} onClick={handleToggleApiKeys} disabled={savingApiKeys} />
+        </div>
+        <div className="mt-5 pt-5 border-t border-gray-200 dark:border-gray-700">
+          <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Existing keys</label>
+          <div className="mt-1">
+            <AdminApiKeysList />
+          </div>
         </div>
       </div>
     </div>

@@ -247,6 +247,7 @@ OpenHiNotes/
 │   ├── package.json
 │   └── Dockerfile
 ├── docs/                     # Feature documentation
+│   ├── API_KEYS.md           # API keys for desktop apps and scripts
 │   ├── SSO_OIDC_SETUP.md     # SSO/OIDC provider setup guide
 │   └── VOICE_FINGERPRINTING.md
 ├── docker-compose.yml        # Development orchestration

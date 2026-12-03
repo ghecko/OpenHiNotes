@@ -58,7 +58,8 @@ from app.models.transcription_pin import transcription_pins
 from app.models.user import User, UserRole
 from app.models.transcription import Transcription, TranscriptionStatus
 from app.models.resource_share import ResourceType
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, get_current_user_or_api_key
+from app.services.api_keys import SCOPE_TRANSCRIBE
 from app.services.transcription import TranscriptionService
 from app.services.summary_queue import summary_queue
 from app.services.permissions import PermissionService
@@ -2045,7 +2046,7 @@ async def oneshot_transcribe(
     file: UploadFile = File(...),
     language: str = Form(None),
     diarize: bool = Form(True),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key(SCOPE_TRANSCRIBE)),
     db: AsyncSession = Depends(get_db),
 ):
     """Transcribe a single uploaded audio file and return the text right
@@ -2053,6 +2054,9 @@ async def oneshot_transcribe(
     no audio file kept after the response is built.
 
     Useful for quick STT requests where the user just wants the text.
+
+    The only transcription route that also accepts an API key (scope
+    ``transcribe``): this is what the desktop dictation app calls.
     """
     if not file.filename:
         raise HTTPException(
