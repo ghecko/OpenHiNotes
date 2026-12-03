@@ -1,0 +1,129 @@
+# OpenHiNotes Dictation
+
+A small Windows tray app: press a shortcut, speak, press again, and the text
+is typed where your cursor is (a terminal, a chat box, an editor). The audio is
+transcribed by your own OpenHiNotes server; nothing is stored there.
+
+Any microphone works, including a HiDock H1 or P1 plugged in over USB.
+
+It needs an OpenHiNotes server with API keys enabled, see
+[docs/API_KEYS.md](../docs/API_KEYS.md).
+
+## Build
+
+On Windows 10 or 11:
+
+1. Install [Rust](https://rustup.rs) (the default MSVC toolchain, which asks
+   for the Visual Studio C++ build tools).
+2. Build:
+
+   ```powershell
+   cd desktop\src-tauri
+   cargo build --release
+   ```
+
+3. The app is one file: `target\release\openhinotes-dictation.exe`. Copy it
+   wherever you like and run it.
+
+The first build takes several minutes. The interface is embedded in the exe;
+it uses the WebView2 runtime that ships with Windows 10 and 11.
+
+For an installer instead (per user, no administrator rights):
+
+```powershell
+cargo install tauri-cli --version "^2" --locked
+cargo tauri build
+```
+
+## First run
+
+1. In OpenHiNotes: an admin turns on **Administration > Features > API Keys**,
+   then you create a key in **Settings > API keys** (one per computer).
+2. Start the app. The Settings window opens: enter the server address and the
+   key, then **Test connection** and **Save**.
+3. Windows 11 puts new tray icons in the overflow menu. Drag the microphone
+   icon onto the taskbar to keep it visible.
+
+## Use
+
+| To | Do |
+|---|---|
+| Start or stop a dictation | `Ctrl+Alt+Space`, or click the button in the small window |
+| Cancel while it transcribes | Click the button again |
+| Copy the last text again | Click it in the small window, or tray menu > Copy the last dictation |
+| Move the small window | Drag it by its text |
+| Hide the small window | Its `x`. The app stays in the tray; the shortcut keeps working |
+| Open the menu | Right click on the tray icon |
+
+The small window stays above other windows and never takes the keyboard focus,
+so clicking it does not move your cursor out of the application you are in.
+Wait for "Recording" before speaking: a microphone takes a moment to start.
+
+The tray icon is dark when idle, red while recording, amber while transcribing.
+
+## Settings
+
+- **Microphone**: part of a device name. `HiDock` picks whichever HiDock is
+  plugged in; if none matches, the Windows default microphone is used.
+- **Language**: sent to the server. "Detect automatically" works but a fixed
+  language is more reliable for short sentences.
+- **Shortcut**: press once to start and once to stop, or record while the keys
+  are held down.
+- **Text**: typed as keystrokes (default), pasted with Ctrl+V, or only copied.
+  Line breaks become spaces, so a dictation never presses Enter for you.
+- **Start with Windows**: registers the exe where it currently is. Turn it off
+  and on again after moving the exe.
+
+Settings are in `%APPDATA%\com.openhinotes.dictation\settings.json`. The API
+key is not in that file: it is in the Windows Credential Manager, under
+"OpenHiNotes Dictation".
+
+## Good to know
+
+- Text cannot be typed into a window that runs as administrator unless this
+  app does too (Windows blocks it). The text is then left in the clipboard and
+  the small window says "Copied: press Ctrl+V".
+- A recording stops by itself after 5 minutes (configurable). The server
+  transcribes before it answers, so long recordings mean a long wait.
+- The exe is not signed: SmartScreen may ask for confirmation the first time,
+  and an EDR may notice that it sends keystrokes to other windows.
+- Use `https`. With a plain `http` address to another machine, the key and the
+  audio travel unencrypted; the connection test warns about it.
+
+## How it works
+
+```
+shortcut / tray / button
+        |
+   controller.rs   idle -> recording -> transcribing -> idle
+        |
+   audio.rs        microphone (WASAPI) -> mono -> 16 kHz WAV in memory
+   api.rs          POST /api/transcriptions/oneshot  (Authorization: Bearer ohn_...)
+   focus.rs        bring back the application that was in front, if needed
+   inject.rs       type the text (SendInput), or paste, or copy
+```
+
+`ui/` is the interface (plain HTML, CSS and JavaScript, no build step):
+`index.html` is the small window, `settings.html` the form. `tray.rs` holds
+the tray icon and the windows, `hotkey.rs` the shortcut, `config.rs` the
+settings and the key.
+
+## Development
+
+The app also builds and runs on Linux, which is how it is tested outside
+Windows. There the key comes from the `OPENHINOTES_API_KEY` environment
+variable and the text always ends up in the clipboard.
+
+```bash
+cd desktop/src-tauri
+cargo test                      # unit tests, no microphone or server needed
+
+# Three seconds from a real microphone: checks capture on this machine
+cargo test --test microphone -- --ignored --nocapture
+
+# The two server calls against a real instance
+OPENHINOTES_TEST_URL=https://notes.example.com OPENHINOTES_TEST_KEY=ohn_... \
+  cargo test --test live_server -- --nocapture
+```
+
+Icons are generated by `scripts/make_icons.py` (needs Pillow).

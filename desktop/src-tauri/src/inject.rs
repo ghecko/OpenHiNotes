@@ -1,0 +1,189 @@
+//! Put the transcribed text where the user is working.
+//!
+//! "Type" sends the text as Unicode keystrokes to whatever window has the
+//! keyboard focus, exactly as if it had been typed. "Paste" goes through the
+//! clipboard and Ctrl+V. If Windows refuses the keystrokes (the focused window
+//! runs as administrator and this app does not), the text is left in the
+//! clipboard so it is never lost.
+
+use crate::config::OutputMode;
+
+/// How the text reached the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Delivery {
+    Typed,
+    Pasted,
+    /// In the clipboard, waiting for a Ctrl+V
+    Clipboard,
+}
+
+/// One line of text, ready to be typed.
+///
+/// A line break typed into a terminal or a chat box sends the message, so
+/// every run of whitespace (line breaks included) becomes a single space.
+pub fn normalize(raw: &str, trailing_space: bool) -> String {
+    let mut text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trailing_space && !text.is_empty() {
+        text.push(' ');
+    }
+    text
+}
+
+fn set_clipboard(text: &str) -> Result<(), String> {
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.set_text(text.to_string()))
+        .map_err(|e| format!("Could not use the clipboard: {e}"))
+}
+
+/// Deliver `text` (already normalized) according to `mode`.
+///
+/// Returns how it was delivered, which is `Clipboard` when typing or pasting
+/// was not possible. Blocks while typing: call it off the UI thread.
+pub fn deliver(text: &str, mode: OutputMode) -> Result<Delivery, String> {
+    match mode {
+        OutputMode::Clipboard => set_clipboard(text.trim_end()).map(|()| Delivery::Clipboard),
+        OutputMode::Type => match platform::type_text(text) {
+            Ok(()) => Ok(Delivery::Typed),
+            Err(_) => set_clipboard(text.trim_end()).map(|()| Delivery::Clipboard),
+        },
+        OutputMode::Paste => {
+            set_clipboard(text)?;
+            match platform::press_paste() {
+                Ok(()) => Ok(Delivery::Pasted),
+                Err(_) => Ok(Delivery::Clipboard),
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN,
+        VK_SHIFT, VK_V,
+    };
+
+    /// Characters per SendInput call. Small batches with a pause in between:
+    /// some applications drop characters that arrive faster than they read them.
+    const CHUNK: usize = 24;
+    const PAUSE: Duration = Duration::from_millis(6);
+
+    fn key(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: scan,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    fn send(inputs: &[INPUT]) -> Result<(), String> {
+        // SAFETY: `inputs` is a valid slice of initialised INPUT structures.
+        let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
+        if sent as usize == inputs.len() {
+            Ok(())
+        } else {
+            Err(
+                "Windows refused the keystrokes (the focused window may run as administrator)"
+                    .into(),
+            )
+        }
+    }
+
+    /// The hotkey's own Ctrl/Alt/Shift/Win may still be down when the text
+    /// arrives; typing then would trigger shortcuts instead of text.
+    fn wait_for_modifiers_released() {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let held = || {
+            [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+                .iter()
+                // SAFETY: GetAsyncKeyState has no preconditions.
+                .any(|vk| unsafe { GetAsyncKeyState(i32::from(vk.0)) } < 0)
+        };
+        while held() && Instant::now() < deadline {
+            sleep(Duration::from_millis(20));
+        }
+    }
+
+    pub fn type_text(text: &str) -> Result<(), String> {
+        wait_for_modifiers_released();
+        let units: Vec<u16> = text.encode_utf16().collect();
+        for chunk in units.chunks(CHUNK) {
+            let mut inputs = Vec::with_capacity(chunk.len() * 2);
+            for &unit in chunk {
+                inputs.push(key(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE));
+                inputs.push(key(
+                    VIRTUAL_KEY(0),
+                    unit,
+                    KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                ));
+            }
+            send(&inputs)?;
+            sleep(PAUSE);
+        }
+        Ok(())
+    }
+
+    pub fn press_paste() -> Result<(), String> {
+        wait_for_modifiers_released();
+        let none = KEYBD_EVENT_FLAGS(0);
+        send(&[
+            key(VK_CONTROL, 0, none),
+            key(VK_V, 0, none),
+            key(VK_V, 0, KEYEVENTF_KEYUP),
+            key(VK_CONTROL, 0, KEYEVENTF_KEYUP),
+        ])
+    }
+}
+
+/// Typing into other applications is only implemented for Windows; elsewhere
+/// (development builds) the text ends up in the clipboard.
+#[cfg(not(windows))]
+mod platform {
+    pub fn type_text(_text: &str) -> Result<(), String> {
+        Err("Typing into other applications is only available on Windows".into())
+    }
+
+    pub fn press_paste() -> Result<(), String> {
+        Err("Pasting into other applications is only available on Windows".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_becomes_one_line() {
+        assert_eq!(
+            normalize("  Bonjour,\n comment   ça va ?\r\n", false),
+            "Bonjour, comment ça va ?"
+        );
+        assert_eq!(
+            normalize("Hello.\n\nSecond paragraph.", true),
+            "Hello. Second paragraph. "
+        );
+    }
+
+    #[test]
+    fn nothing_stays_nothing() {
+        assert_eq!(normalize("  \n\t ", true), "");
+        assert_eq!(normalize("", false), "");
+    }
+
+    #[test]
+    fn non_latin_text_is_kept() {
+        assert_eq!(normalize("Zürich,  日本語 😀", false), "Zürich, 日本語 😀");
+    }
+}

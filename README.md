@@ -246,6 +246,9 @@ OpenHiNotes/
 │   │   └── types/            # TypeScript type definitions
 │   ├── package.json
 │   └── Dockerfile
+├── desktop/                  # Windows tray app: dictate anywhere (Rust + Tauri)
+│   ├── src-tauri/            # Rust: microphone, API client, typing, tray icon
+│   └── ui/                   # The small window and the settings form
 ├── docs/                     # Feature documentation
 │   ├── API_KEYS.md           # API keys for desktop apps and scripts
 │   ├── SSO_OIDC_SETUP.md     # SSO/OIDC provider setup guide

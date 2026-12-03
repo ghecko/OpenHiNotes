@@ -1,0 +1,193 @@
+// The small always-on-top window: one button, one line of state.
+// It never takes the keyboard focus, so everything here is mouse only.
+
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+
+const body = document.body;
+const mic = document.getElementById('mic');
+const grip = document.getElementById('grip');
+const title = document.getElementById('title');
+const detail = document.getElementById('detail');
+const meterFill = document.getElementById('meter-fill');
+
+/** How long "Typed" or "Too short" stays before the window says "Ready" again. */
+const RESULT_MS = 6000;
+const DELIVERY_LABEL = {
+  typed: 'Typed',
+  pasted: 'Pasted',
+  clipboard: 'Copied: press Ctrl+V',
+};
+const MIC_LABEL = {
+  idle: 'Start dictation',
+  recording: 'Stop and transcribe',
+  transcribing: 'Cancel',
+};
+
+let status = null;
+let resultTimer = null;
+let shownLevel = 0;
+
+function clock(seconds) {
+  const whole = Math.floor(seconds);
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+}
+
+function setLine(element, text, tooltip) {
+  element.textContent = text || '';
+  element.title = tooltip || '';
+}
+
+/** Idle with nothing to report: the state the window rests in. */
+function renderReady() {
+  body.dataset.view = 'ready';
+  setLine(title, 'Ready');
+  setLine(detail, status.hotkey || 'Click the microphone');
+}
+
+function render() {
+  if (!status) return;
+  clearTimeout(resultTimer);
+  body.dataset.phase = status.phase;
+  mic.title = MIC_LABEL[status.phase];
+  mic.setAttribute('aria-label', MIC_LABEL[status.phase]);
+
+  if (status.phase === 'recording') {
+    // "Recording" only shows once the microphone really delivers audio
+    body.dataset.view = 'recording';
+    setLine(title, 'Starting…');
+    setLine(detail, status.device || '', status.device || '');
+    return;
+  }
+  if (status.phase === 'transcribing') {
+    body.dataset.view = 'transcribing';
+    setLine(title, 'Transcribing…');
+    setLine(detail, 'Click the button to cancel');
+    return;
+  }
+
+  shownLevel = 0;
+  meterFill.style.width = '0%';
+
+  if (!status.configured) {
+    body.dataset.view = 'error';
+    setLine(title, 'Add your server and API key', 'Click the gear to open Settings');
+    setLine(detail, '');
+    return;
+  }
+  if (status.message && status.is_error) {
+    // Errors stay until the next dictation: they need to be read
+    body.dataset.view = 'error';
+    setLine(title, status.message, status.message);
+    setLine(detail, '');
+    return;
+  }
+  if (status.delivery) {
+    body.dataset.view = 'result';
+    setLine(title, DELIVERY_LABEL[status.delivery] || 'Done');
+    setLine(detail, status.last_text || '', 'Click to copy this text again');
+    resultTimer = setTimeout(renderReady, RESULT_MS);
+    return;
+  }
+  if (status.message) {
+    body.dataset.view = 'note';
+    setLine(title, status.message);
+    setLine(detail, status.hotkey || '');
+    resultTimer = setTimeout(renderReady, RESULT_MS);
+    return;
+  }
+  renderReady();
+}
+
+function onLevel({ live, level, seconds, max_seconds: maxSeconds }) {
+  if (!status || status.phase !== 'recording' || !live) return;
+  title.textContent = `Recording ${clock(seconds)}`;
+  const left = maxSeconds - seconds;
+  detail.textContent = left <= 10 ? `Stops in ${Math.max(1, Math.ceil(left))} s` : status.device || '';
+  // Speech peaks sit low on a linear scale: the square root makes them visible.
+  // Rise at once, fall slowly, like a level meter.
+  const target = Math.min(1, Math.sqrt(level) * 1.15);
+  shownLevel = target > shownLevel ? target : shownLevel * 0.82;
+  meterFill.style.width = `${Math.round(shownLevel * 100)}%`;
+}
+
+mic.addEventListener('click', () => invoke('toggle_dictation'));
+document.getElementById('settings').addEventListener('click', () => invoke('open_settings'));
+document.getElementById('hide').addEventListener('click', () => invoke('hide_widget'));
+
+// Dragging: the window has no title bar, so the text area is the handle. The
+// moves are added up and sent once per frame.
+let drag = null;
+
+grip.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return;
+  grip.setPointerCapture(event.pointerId);
+  drag = { x: event.screenX, y: event.screenY, dx: 0, dy: 0, travelled: 0, frame: 0 };
+});
+
+grip.addEventListener('pointermove', (event) => {
+  if (!drag) return;
+  const dx = event.screenX - drag.x;
+  const dy = event.screenY - drag.y;
+  drag.x = event.screenX;
+  drag.y = event.screenY;
+  drag.dx += dx;
+  drag.dy += dy;
+  drag.travelled += Math.abs(dx) + Math.abs(dy);
+  if (drag.travelled < 4 || drag.frame) return;
+  body.classList.add('dragging');
+  drag.frame = requestAnimationFrame(() => {
+    if (!drag) return;
+    drag.frame = 0;
+    const { dx: moveX, dy: moveY } = drag;
+    drag.dx = 0;
+    drag.dy = 0;
+    if (moveX || moveY) invoke('move_widget', { dx: moveX, dy: moveY });
+  });
+});
+
+function endDrag(event) {
+  if (!drag) return;
+  const wasClick = drag.travelled < 4;
+  if (drag.frame) cancelAnimationFrame(drag.frame);
+  const { dx, dy } = drag;
+  drag = null;
+  body.classList.remove('dragging');
+  if (grip.hasPointerCapture(event.pointerId)) grip.releasePointerCapture(event.pointerId);
+  if (wasClick) {
+    onGripClick();
+    return;
+  }
+  const settle = dx || dy ? invoke('move_widget', { dx, dy }) : Promise.resolve();
+  settle.finally(() => invoke('widget_moved'));
+}
+
+grip.addEventListener('pointerup', endDrag);
+grip.addEventListener('pointercancel', endDrag);
+
+function onGripClick() {
+  if (!status) return;
+  if (body.dataset.view === 'error') {
+    invoke('open_settings');
+  } else if (body.dataset.view === 'result' && status.last_text) {
+    invoke('copy_last_text').then(() => {
+      setLine(title, 'Copied');
+      clearTimeout(resultTimer);
+      resultTimer = setTimeout(renderReady, 2000);
+    });
+  }
+}
+
+// A right click would open the browser's own menu
+window.addEventListener('contextmenu', (event) => event.preventDefault());
+
+listen('status', (event) => {
+  status = event.payload;
+  render();
+});
+listen('level', (event) => onLevel(event.payload));
+
+invoke('get_status').then((current) => {
+  status = current;
+  render();
+});

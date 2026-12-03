@@ -10,6 +10,9 @@ until the expiry chosen at creation) and can only do what its scopes allow.
 Today there is one scope, `transcribe`: send audio, get the text back.
 Nothing is stored on the server.
 
+The app this was built for is in [`desktop/`](../desktop/README.md): a Windows
+tray app that types what you dictate where your cursor is.
+
 ## Turning the feature on
 
 API keys are off by default. An admin enables them in

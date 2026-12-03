@@ -1,0 +1,246 @@
+//! Settings (a JSON file in the app's config folder) and the API key (the
+//! Windows Credential Manager, never the JSON file).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// What the hotkey does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum HotkeyMode {
+    /// Press once to start, press again to stop
+    #[default]
+    Toggle,
+    /// Record while the keys are held down
+    Hold,
+}
+
+/// Where the transcribed text goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputMode {
+    /// Typed as keystrokes into the focused window
+    #[default]
+    Type,
+    /// Put in the clipboard and pasted with Ctrl+V (faster for long texts)
+    Paste,
+    /// Only put in the clipboard
+    Clipboard,
+}
+
+/// What a left click on the tray icon does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TrayClick {
+    /// Show or hide the small window
+    #[default]
+    Widget,
+    /// Start or stop a dictation straight away
+    Dictate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Base URL of the OpenHiNotes instance, without `/api`
+    pub server_url: String,
+    /// Part of a microphone's name ("HiDock" matches the H1 and the P1).
+    /// Empty = the Windows default input device.
+    pub microphone: String,
+    /// Language code sent to the server ("fr", "en", ...). Empty = detect.
+    pub language: String,
+    /// Global shortcut, e.g. "Ctrl+Alt+Space". Empty = none.
+    pub hotkey: String,
+    pub hotkey_mode: HotkeyMode,
+    pub output: OutputMode,
+    pub tray_click: TrayClick,
+    /// A recording stops by itself after this long
+    pub max_seconds: u32,
+    /// Add a space after the text, so two dictations in a row do not stick together
+    pub trailing_space: bool,
+    /// Top-left corner of the small window, in physical pixels. None = bottom right.
+    pub widget_position: Option<(i32, i32)>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            server_url: String::new(),
+            microphone: String::new(),
+            language: String::new(),
+            hotkey: "Ctrl+Alt+Space".into(),
+            hotkey_mode: HotkeyMode::Toggle,
+            output: OutputMode::Type,
+            tray_click: TrayClick::Widget,
+            max_seconds: 300,
+            trailing_space: true,
+            widget_position: None,
+        }
+    }
+}
+
+pub const MIN_MAX_SECONDS: u32 = 10;
+pub const MAX_MAX_SECONDS: u32 = 1800;
+
+impl Settings {
+    /// Trim what the user typed and keep numbers in range.
+    pub fn cleaned(mut self) -> Self {
+        self.server_url = self.server_url.trim().to_string();
+        self.microphone = self.microphone.trim().to_string();
+        self.language = self.language.trim().to_lowercase();
+        if self.language == "auto" {
+            self.language.clear();
+        }
+        self.hotkey = self.hotkey.trim().to_string();
+        self.max_seconds = self.max_seconds.clamp(MIN_MAX_SECONDS, MAX_MAX_SECONDS);
+        self
+    }
+
+    pub fn load(dir: &Path) -> Self {
+        match fs::read_to_string(settings_path(dir)) {
+            Ok(text) => serde_json::from_str::<Settings>(&text)
+                .map(Settings::cleaned)
+                .unwrap_or_default(),
+            Err(_) => Settings::default(),
+        }
+    }
+
+    pub fn save(&self, dir: &Path) -> Result<(), String> {
+        fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+        let path = settings_path(dir);
+        let tmp = path.with_extension("json.tmp");
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        // Write next to the file, then rename: a crash never leaves half a file
+        fs::write(&tmp, json).map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
+        fs::rename(&tmp, &path).map_err(|e| format!("Could not write {}: {e}", path.display()))
+    }
+}
+
+fn settings_path(dir: &Path) -> PathBuf {
+    dir.join("settings.json")
+}
+
+/// The first characters of a key, enough to recognise it ("ohn_AbC123…").
+pub fn key_hint(key: &str) -> String {
+    let head: String = key.chars().take(10).collect();
+    format!("{head}…")
+}
+
+#[cfg(windows)]
+mod key_store {
+    const SERVICE: &str = "OpenHiNotes Dictation";
+    const ACCOUNT: &str = "api-key";
+
+    fn entry() -> Result<keyring::Entry, String> {
+        keyring::Entry::new(SERVICE, ACCOUNT).map_err(|e| format!("Credential Manager: {e}"))
+    }
+
+    pub fn load() -> Option<String> {
+        entry().ok()?.get_password().ok().filter(|k| !k.is_empty())
+    }
+
+    pub fn store(key: &str) -> Result<(), String> {
+        entry()?
+            .set_password(key)
+            .map_err(|e| format!("Could not save the key in the Credential Manager: {e}"))
+    }
+
+    pub fn delete() -> Result<(), String> {
+        match entry()?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(format!(
+                "Could not remove the key from the Credential Manager: {e}"
+            )),
+        }
+    }
+}
+
+/// Outside Windows the app is only built to develop and test it: the key comes
+/// from the `OPENHINOTES_API_KEY` environment variable and is never written.
+#[cfg(not(windows))]
+mod key_store {
+    pub fn load() -> Option<String> {
+        std::env::var("OPENHINOTES_API_KEY")
+            .ok()
+            .filter(|k| !k.is_empty())
+    }
+
+    pub fn store(_key: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn delete() -> Result<(), String> {
+        Ok(())
+    }
+}
+
+pub use key_store::{delete as delete_api_key, load as load_api_key, store as store_api_key};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_fill_missing_fields() {
+        let s: Settings =
+            serde_json::from_str(r#"{"server_url": "https://notes.example"}"#).unwrap();
+        assert_eq!(s.server_url, "https://notes.example");
+        assert_eq!(s.hotkey, "Ctrl+Alt+Space");
+        assert_eq!(s.output, OutputMode::Type);
+        assert_eq!(s.max_seconds, 300);
+        assert!(s.trailing_space);
+    }
+
+    #[test]
+    fn cleaned_trims_and_clamps() {
+        let s = Settings {
+            server_url: "  https://notes.example/ ".into(),
+            language: " Auto ".into(),
+            hotkey: " F9 ".into(),
+            max_seconds: 3,
+            ..Settings::default()
+        }
+        .cleaned();
+        assert_eq!(s.server_url, "https://notes.example/");
+        assert_eq!(s.language, "");
+        assert_eq!(s.hotkey, "F9");
+        assert_eq!(s.max_seconds, MIN_MAX_SECONDS);
+        assert_eq!(
+            Settings {
+                language: "FR".into(),
+                ..Settings::default()
+            }
+            .cleaned()
+            .language,
+            "fr"
+        );
+    }
+
+    #[test]
+    fn save_then_load_round_trips() {
+        let dir = std::env::temp_dir().join(format!("ohn-dictation-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let s = Settings {
+            server_url: "https://notes.example".into(),
+            microphone: "HiDock".into(),
+            output: OutputMode::Paste,
+            hotkey_mode: HotkeyMode::Hold,
+            widget_position: Some((-1200, 40)),
+            ..Settings::default()
+        };
+        s.save(&dir).unwrap();
+        assert_eq!(Settings::load(&dir), s);
+        // A broken file falls back to defaults instead of crashing at startup
+        fs::write(dir.join("settings.json"), "{ not json").unwrap();
+        assert_eq!(Settings::load(&dir), Settings::default());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn key_hint_shows_only_the_start() {
+        let hint = key_hint("ohn_AbC123secretsecretsecret");
+        assert_eq!(hint, "ohn_AbC123…");
+    }
+}

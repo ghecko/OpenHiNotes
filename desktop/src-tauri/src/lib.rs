@@ -1,0 +1,95 @@
+//! OpenHiNotes Dictation: a tray app that records the microphone, has the
+//! recording transcribed by an OpenHiNotes server (with a per-user API key),
+//! and types the text into whatever application has the focus.
+
+pub mod api;
+pub mod audio;
+mod commands;
+pub mod config;
+mod controller;
+mod focus;
+mod hotkey;
+pub mod inject;
+mod tray;
+
+use tauri::{Manager, RunEvent, WindowEvent};
+
+use controller::Controller;
+
+pub fn run() {
+    let app = tauri::Builder::default()
+        // Starting the app a second time only brings the first one forward
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_widget(app);
+        }))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(hotkey::on_event)
+                .build(),
+        )
+        .plugin(tauri_plugin_autostart::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            commands::get_status,
+            commands::toggle_dictation,
+            commands::cancel_dictation,
+            commands::copy_last_text,
+            commands::open_settings,
+            commands::close_settings,
+            commands::hide_widget,
+            commands::move_widget,
+            commands::widget_moved,
+            commands::get_settings,
+            commands::save_settings,
+            commands::forget_api_key,
+            commands::test_connection,
+            commands::list_microphones,
+            commands::quit,
+        ])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let config_dir = app.path().app_config_dir()?;
+            app.manage(Controller::new(config_dir));
+
+            tray::create(&handle)?;
+            focus::start_tracking();
+
+            let settings = handle.state::<Controller>().settings();
+            if let Err(error) = hotkey::apply(&handle, "", &settings.hotkey) {
+                // Not fatal: the tray icon and the button still work
+                eprintln!("{error}");
+            }
+
+            tray::place_widget(&handle);
+            tray::show_widget(&handle);
+            controller::publish(&handle);
+
+            // First run: there is nothing to dictate to yet
+            if !handle.state::<Controller>().status().configured {
+                tray::open_settings(&handle);
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the small window (Alt+F4, taskbar) only hides it: the
+            // app lives in the tray until "Quit"
+            if window.label() == tray::WIDGET {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    tray::hide_widget(window.app_handle());
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("could not start OpenHiNotes Dictation");
+
+    app.run(|_app, event| {
+        // Closing the Settings window must not quit a tray app. Only an
+        // explicit exit (the Quit menu) carries a code.
+        if let RunEvent::ExitRequested {
+            api, code: None, ..
+        } = event
+        {
+            api.prevent_exit();
+        }
+    });
+}
