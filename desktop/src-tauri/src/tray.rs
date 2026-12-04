@@ -10,7 +10,7 @@ use tauri::{
     WebviewWindowBuilder,
 };
 
-use crate::config::{OutputMode, TrayClick};
+use crate::config::{OutputMode, TrayClick, Trigger};
 use crate::controller::{self, Controller, Phase, Status};
 use crate::inject;
 
@@ -61,11 +61,11 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "dictate" => controller::toggle(app),
+            "dictate" => controller::toggle(app, Trigger::Main),
             "retry" => controller::retry(app),
             "copy" => {
                 if let Some(text) = app.state::<Controller>().last_text() {
-                    let _ = inject::deliver(&text, OutputMode::Clipboard);
+                    let _ = inject::deliver(&text, OutputMode::Clipboard, false);
                 }
             }
             "widget" => toggle_widget(app),
@@ -83,7 +83,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 let app = tray.app_handle();
                 match app.state::<Controller>().settings().tray_click {
                     TrayClick::Widget => toggle_widget(app),
-                    TrayClick::Dictate => controller::toggle(app),
+                    TrayClick::Dictate => controller::toggle(app, Trigger::Main),
                 }
             }
         })

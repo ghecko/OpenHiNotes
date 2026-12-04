@@ -74,6 +74,28 @@
           <label class="choice"><input type="radio" name="hotkey-mode" value="toggle" /> Press to start, press again to stop</label>
           <label class="choice"><input type="radio" name="hotkey-mode" value="hold" /> Record while the keys are held down</label>
         </fieldset>
+
+        <label for="second-hotkey">Second shortcut (optional)</label>
+        <div class="row">
+          <input id="second-hotkey" type="text" readonly placeholder="None: click here, then press the keys" />
+          <button type="button" id="second-hotkey-clear">None</button>
+        </div>
+        <p class="hint">
+          The same dictation with another language or another ending: English next to French, or a message that
+          leaves as soon as it is typed.
+        </p>
+        <p class="result" id="second-hotkey-warning" role="status"></p>
+
+        <label for="second-language">Language with the second shortcut</label>
+        <select id="second-language">
+          <option value="same">Same as the first shortcut</option>
+        </select>
+
+        <label class="choice"><input type="checkbox" id="second-send" /> Press Enter after the text</label>
+        <p class="hint">
+          Sends the message in a chat, runs the line in a terminal. The text leaves as it was heard, without a
+          chance to read it first. Never with the first shortcut, the tray icon or the button.
+        </p>
       </section>
 
       <section>

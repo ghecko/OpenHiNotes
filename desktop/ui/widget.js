@@ -39,6 +39,8 @@ function setLine(element, text, tooltip) {
 }
 
 const RETRY_HINT = 'Kept: click to send it again';
+/** After the state, when Enter follows the text (second shortcut set to send). */
+const enterMark = () => (status.enter ? ' + Enter' : '');
 
 /** Idle with nothing to report: the state the window rests in. */
 function renderReady() {
@@ -64,7 +66,7 @@ function render() {
   }
   if (status.phase === 'transcribing') {
     body.dataset.view = 'transcribing';
-    setLine(title, 'Transcribing…');
+    setLine(title, `Transcribing…${enterMark()}`);
     setLine(detail, 'Click the button to cancel');
     return;
   }
@@ -88,7 +90,7 @@ function render() {
   }
   if (status.delivery) {
     body.dataset.view = 'result';
-    setLine(title, DELIVERY_LABEL[status.delivery] || 'Done');
+    setLine(title, `${DELIVERY_LABEL[status.delivery] || 'Done'}${enterMark()}`);
     setLine(detail, status.last_text || '', 'Click to copy this text again');
     resultTimer = setTimeout(renderReady, RESULT_MS);
     return;
@@ -105,7 +107,7 @@ function render() {
 
 function onLevel({ live, level, seconds, max_seconds: maxSeconds }) {
   if (!status || status.phase !== 'recording' || !live) return;
-  title.textContent = `Recording ${clock(seconds)}`;
+  title.textContent = `Recording ${clock(seconds)}${enterMark()}`;
   const left = maxSeconds - seconds;
   detail.textContent = left <= 10 ? `Stops in ${Math.max(1, Math.ceil(left))} s` : status.device || '';
   // Speech peaks sit low on a linear scale: the square root makes them visible.

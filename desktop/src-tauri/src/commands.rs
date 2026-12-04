@@ -7,7 +7,7 @@ use tauri_plugin_autostart::ManagerExt;
 
 use crate::api::{self, ApiClient, Identity};
 use crate::audio::{self, InputDevice};
-use crate::config::{self, Settings};
+use crate::config::{self, Settings, Trigger};
 use crate::controller::{self, Controller, Status};
 use crate::{hotkey, inject, tray};
 
@@ -18,7 +18,7 @@ pub fn get_status(controller: State<'_, Controller>) -> Status {
 
 #[tauri::command]
 pub fn toggle_dictation(app: AppHandle) {
-    controller::toggle(&app);
+    controller::toggle(&app, Trigger::Main);
 }
 
 #[tauri::command]
@@ -40,7 +40,7 @@ pub fn pause_hotkey(app: AppHandle) {
 
 #[tauri::command]
 pub fn resume_hotkey(app: AppHandle) {
-    hotkey::resume(&app);
+    let _ = hotkey::resume(&app);
     controller::publish(&app);
 }
 
@@ -48,7 +48,7 @@ pub fn resume_hotkey(app: AppHandle) {
 #[tauri::command]
 pub fn copy_last_text(controller: State<'_, Controller>) -> Result<(), String> {
     let text = controller.last_text().ok_or("Nothing to copy yet")?;
-    inject::deliver(&text, config::OutputMode::Clipboard).map(|_| ())
+    inject::deliver(&text, config::OutputMode::Clipboard, false).map(|_| ())
 }
 
 #[tauri::command]
@@ -98,16 +98,19 @@ pub struct SettingsView {
     /// False when the saved shortcut could not be registered (another
     /// application owns it)
     hotkey_active: bool,
+    second_hotkey_active: bool,
     autostart: bool,
     version: &'static str,
 }
 
 fn settings_view(app: &AppHandle) -> SettingsView {
     let controller = app.state::<Controller>();
+    let [hotkey_active, second_hotkey_active] = controller.hotkeys_active();
     SettingsView {
         settings: controller.settings(),
         key_hint: controller.api_key().as_deref().map(config::key_hint),
-        hotkey_active: controller.hotkey_active(),
+        hotkey_active,
+        second_hotkey_active,
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         version: env!("CARGO_PKG_VERSION"),
     }
@@ -150,10 +153,10 @@ pub fn save_settings(app: AppHandle, form: SettingsForm) -> Result<SettingsView,
         }
     }
 
-    // The shortcut first: if another application already owns it, nothing is saved
-    hotkey::apply(&app, &previous.hotkey, &settings.hotkey)?;
-    if let Err(error) = controller.apply_settings(settings, new_key) {
-        let _ = hotkey::apply(&app, "", &previous.hotkey);
+    // The shortcuts first: if another application already owns one, nothing is saved
+    hotkey::apply(&app, &previous, &settings)?;
+    if let Err(error) = controller.apply_settings(settings.clone(), new_key) {
+        let _ = hotkey::apply(&app, &settings, &previous);
         return Err(error);
     }
 

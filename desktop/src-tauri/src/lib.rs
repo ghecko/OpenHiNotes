@@ -59,12 +59,13 @@ pub fn run() {
             focus::start_tracking();
 
             let settings = handle.state::<Controller>().settings();
-            if hotkey::apply(&handle, "", &settings.hotkey).is_err() {
+            let taken = hotkey::resume(&handle);
+            if !taken.is_empty() {
                 // Not fatal: the tray icon and the button still work. Shown in
                 // the small window, where a click opens the settings.
                 handle.state::<Controller>().report_error(format!(
                     "{} is taken by another app. Click to change it.",
-                    settings.hotkey
+                    taken.join(" and ")
                 ));
             }
 

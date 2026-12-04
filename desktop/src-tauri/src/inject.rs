@@ -5,6 +5,11 @@
 //! clipboard and Ctrl+V. If Windows refuses the keystrokes (the focused window
 //! runs as administrator and this app does not), the text is left in the
 //! clipboard so it is never lost.
+//!
+//! Enter is only pressed when the dictation asked for it (the second
+//! shortcut, when set to), and only after text that really reached the window.
+
+use std::time::Duration;
 
 use crate::config::OutputMode;
 
@@ -36,25 +41,56 @@ fn set_clipboard(text: &str) -> Result<(), String> {
         .map_err(|e| format!("Could not use the clipboard: {e}"))
 }
 
-/// Deliver `text` (already normalized) according to `mode`.
+/// How long to wait between the text and Enter, or None when Enter must not
+/// be pressed at all.
+///
+/// Text that only reached the clipboard is not in the window: Enter would
+/// send whatever was there before. The pause lets the application take the
+/// text in first: a terminal program that receives the text and Enter in one
+/// burst treats it as a pasted block and adds a line instead of running it,
+/// and Windows Terminal reads the clipboard in the background after Ctrl+V.
+pub fn enter_pause(delivery: Delivery) -> Option<Duration> {
+    match delivery {
+        Delivery::Typed => Some(Duration::from_millis(150)),
+        Delivery::Pasted => Some(Duration::from_millis(300)),
+        Delivery::Clipboard => None,
+    }
+}
+
+/// Deliver `text` (already normalized) according to `mode`, then press Enter
+/// if `enter` is set and the text reached the window.
 ///
 /// Returns how it was delivered, which is `Clipboard` when typing or pasting
 /// was not possible. Blocks while typing: call it off the UI thread.
-pub fn deliver(text: &str, mode: OutputMode) -> Result<Delivery, String> {
-    match mode {
-        OutputMode::Clipboard => set_clipboard(text.trim_end()).map(|()| Delivery::Clipboard),
+pub fn deliver(text: &str, mode: OutputMode, enter: bool) -> Result<Delivery, String> {
+    let delivery = match mode {
+        OutputMode::Clipboard => {
+            set_clipboard(text.trim_end())?;
+            Delivery::Clipboard
+        }
         OutputMode::Type => match platform::type_text(text) {
-            Ok(()) => Ok(Delivery::Typed),
-            Err(_) => set_clipboard(text.trim_end()).map(|()| Delivery::Clipboard),
+            Ok(()) => Delivery::Typed,
+            Err(_) => {
+                set_clipboard(text.trim_end())?;
+                Delivery::Clipboard
+            }
         },
         OutputMode::Paste => {
             set_clipboard(text)?;
             match platform::press_paste() {
-                Ok(()) => Ok(Delivery::Pasted),
-                Err(_) => Ok(Delivery::Clipboard),
+                Ok(()) => Delivery::Pasted,
+                Err(_) => Delivery::Clipboard,
             }
         }
+    };
+    if enter {
+        if let Some(pause) = enter_pause(delivery) {
+            std::thread::sleep(pause);
+            // The text is already in the window: a refused Enter loses nothing
+            let _ = platform::press_enter();
+        }
     }
+    Ok(delivery)
 }
 
 #[cfg(windows)]
@@ -64,8 +100,8 @@ mod platform {
 
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN,
-        VK_SHIFT, VK_V,
+        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN,
+        VK_RWIN, VK_SHIFT, VK_V,
     };
 
     /// Characters per SendInput call. Small batches with a pause in between:
@@ -145,6 +181,19 @@ mod platform {
             key(VK_CONTROL, 0, KEYEVENTF_KEYUP),
         ])
     }
+
+    /// Scan code of the main Enter key. Sent along with the virtual key:
+    /// terminals pass it on to the program they run.
+    const ENTER_SCAN: u16 = 0x1C;
+
+    pub fn press_enter() -> Result<(), String> {
+        // Ctrl+Enter or Shift+Enter mean something else almost everywhere
+        wait_for_modifiers_released();
+        send(&[
+            key(VK_RETURN, ENTER_SCAN, KEYBD_EVENT_FLAGS(0)),
+            key(VK_RETURN, ENTER_SCAN, KEYEVENTF_KEYUP),
+        ])
+    }
 }
 
 /// Typing into other applications is only implemented for Windows; elsewhere
@@ -157,6 +206,10 @@ mod platform {
 
     pub fn press_paste() -> Result<(), String> {
         Err("Pasting into other applications is only available on Windows".into())
+    }
+
+    pub fn press_enter() -> Result<(), String> {
+        Err("Pressing Enter in other applications is only available on Windows".into())
     }
 }
 
@@ -180,6 +233,15 @@ mod tests {
     fn nothing_stays_nothing() {
         assert_eq!(normalize("  \n\t ", true), "");
         assert_eq!(normalize("", false), "");
+    }
+
+    #[test]
+    fn enter_never_follows_a_clipboard_fallback() {
+        assert!(enter_pause(Delivery::Typed).is_some());
+        assert!(enter_pause(Delivery::Pasted).is_some());
+        assert_eq!(enter_pause(Delivery::Clipboard), None);
+        // Pasting is taken in later than keystrokes
+        assert!(enter_pause(Delivery::Pasted) > enter_pause(Delivery::Typed));
     }
 
     #[test]

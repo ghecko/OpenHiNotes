@@ -12,6 +12,9 @@ const fields = {
   language: $('language'),
   maxSeconds: $('max-seconds'),
   hotkey: $('hotkey'),
+  secondHotkey: $('second-hotkey'),
+  secondLanguage: $('second-language'),
+  secondSend: $('second-send'),
   trailingSpace: $('trailing-space'),
   showAtStartup: $('show-at-startup'),
   pointerBadge: $('pointer-badge'),
@@ -20,8 +23,13 @@ const fields = {
 };
 
 let hasSavedKey = false;
-/** The shortcut the form holds. The field shows it, or "Press the keys…" while it listens. */
-let hotkey = '';
+/** The shortcuts the form holds. A field shows its own, or "Press the keys…" while it listens. */
+const hotkeys = { main: '', second: '' };
+
+// The second shortcut offers the same languages as the first, after "Same as the first shortcut"
+for (const option of fields.language.options) {
+  fields.secondLanguage.add(new Option(option.text, option.value));
+}
 
 const radio = (name) => form.querySelector(`input[name="${name}"]:checked`)?.value;
 function setRadio(name, value) {
@@ -50,15 +58,16 @@ function show(view) {
   fields.microphone.value = s.microphone;
   setSelect(fields.language, s.language, s.language);
   setSelect(fields.maxSeconds, s.max_seconds, `${s.max_seconds} seconds`);
-  hotkey = s.hotkey;
-  fields.hotkey.value = hotkey;
-  say(
-    $('hotkey-warning'),
-    hotkey && !view.hotkey_active
-      ? `${hotkey} is not active: another application already uses it. Choose another shortcut.`
-      : '',
-    'warning',
-  );
+  hotkeys.main = s.hotkey;
+  hotkeys.second = s.second_hotkey;
+  fields.hotkey.value = hotkeys.main;
+  fields.secondHotkey.value = hotkeys.second;
+  const notActive = (shortcut, active) =>
+    shortcut && !active ? `${shortcut} is not active: another application already uses it. Choose another shortcut.` : '';
+  say($('hotkey-warning'), notActive(s.hotkey, view.hotkey_active), 'warning');
+  say($('second-hotkey-warning'), notActive(s.second_hotkey, view.second_hotkey_active), 'warning');
+  setSelect(fields.secondLanguage, s.second_language, s.second_language);
+  fields.secondSend.checked = s.second_send;
   setRadio('hotkey-mode', s.hotkey_mode);
   setRadio('output', s.output);
   setRadio('tray-click', s.tray_click);
@@ -80,8 +89,11 @@ function collect() {
       server_url: fields.serverUrl.value,
       microphone: fields.microphone.value,
       language: fields.language.value,
-      hotkey,
+      hotkey: hotkeys.main,
       hotkey_mode: radio('hotkey-mode') || 'toggle',
+      second_hotkey: hotkeys.second,
+      second_language: fields.secondLanguage.value,
+      second_send: fields.secondSend.checked,
       output: radio('output') || 'type',
       tray_click: radio('tray-click') || 'widget',
       max_seconds: Number(fields.maxSeconds.value) || 300,
@@ -164,50 +176,59 @@ function heldModifiers(event) {
   return parts;
 }
 
-// The field listens from the moment it has the focus. Meanwhile the app lets
-// go of its own shortcut, so the current combination can be pressed again
+// A field listens from the moment it has the focus. Meanwhile the app lets
+// go of its own shortcuts, so a current combination can be pressed again
 // without starting a dictation.
-fields.hotkey.addEventListener('focus', () => {
-  fields.hotkey.classList.add('listening');
-  fields.hotkey.value = '';
-  fields.hotkey.placeholder = 'Press the keys…';
-  invoke('pause_hotkey');
-});
+function captureShortcut(field, clearButton, slot) {
+  const IDLE = 'None: click here, then press the keys';
+  const LISTENING = 'Press the keys…';
+  const showHeld = (event) => {
+    const modifiers = heldModifiers(event);
+    // What is held so far: "Ctrl+Alt+…"
+    field.placeholder = modifiers.length ? `${modifiers.join('+')}+…` : LISTENING;
+  };
 
-fields.hotkey.addEventListener('blur', () => {
-  fields.hotkey.classList.remove('listening');
-  fields.hotkey.placeholder = 'None: click here, then press the keys';
-  fields.hotkey.value = hotkey;
-  invoke('resume_hotkey');
-});
+  field.addEventListener('focus', () => {
+    field.classList.add('listening');
+    field.value = '';
+    field.placeholder = LISTENING;
+    invoke('pause_hotkey');
+  });
 
-fields.hotkey.addEventListener('keydown', (event) => {
-  if (event.key === 'Tab') return; // keep keyboard navigation working
-  event.preventDefault();
-  if (event.key === 'Escape') {
-    fields.hotkey.blur();
-    return;
-  }
-  const modifiers = heldModifiers(event);
-  if (MODIFIER_KEYS.has(event.key) || !event.code) {
-    // Show what is held so far: "Ctrl+Alt+…"
-    fields.hotkey.placeholder = modifiers.length ? `${modifiers.join('+')}+…` : 'Press the keys…';
-    return;
-  }
-  hotkey = [...modifiers, keyName(event.code)].join('+');
-  fields.hotkey.blur();
-});
+  field.addEventListener('blur', () => {
+    field.classList.remove('listening');
+    field.placeholder = IDLE;
+    field.value = hotkeys[slot];
+    invoke('resume_hotkey');
+  });
 
-fields.hotkey.addEventListener('keyup', (event) => {
-  if (!fields.hotkey.classList.contains('listening')) return;
-  const modifiers = heldModifiers(event);
-  fields.hotkey.placeholder = modifiers.length ? `${modifiers.join('+')}+…` : 'Press the keys…';
-});
+  field.addEventListener('keydown', (event) => {
+    if (event.key === 'Tab') return; // keep keyboard navigation working
+    event.preventDefault();
+    if (event.key === 'Escape') {
+      field.blur();
+      return;
+    }
+    if (MODIFIER_KEYS.has(event.key) || !event.code) {
+      showHeld(event);
+      return;
+    }
+    hotkeys[slot] = [...heldModifiers(event), keyName(event.code)].join('+');
+    field.blur();
+  });
 
-$('hotkey-clear').addEventListener('click', () => {
-  hotkey = '';
-  fields.hotkey.value = '';
-});
+  field.addEventListener('keyup', (event) => {
+    if (field.classList.contains('listening')) showHeld(event);
+  });
+
+  clearButton.addEventListener('click', () => {
+    hotkeys[slot] = '';
+    field.value = '';
+  });
+}
+
+captureShortcut(fields.hotkey, $('hotkey-clear'), 'main');
+captureShortcut(fields.secondHotkey, $('second-hotkey-clear'), 'second');
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();

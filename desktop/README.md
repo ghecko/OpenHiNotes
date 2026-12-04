@@ -51,6 +51,7 @@ cargo tauri build
 | To | Do |
 |---|---|
 | Start or stop a dictation | `Ctrl+Alt+Space`, or click the button in the small window |
+| Dictate in another language, or send the text straight away | The second shortcut, once set in Settings |
 | Cancel while it transcribes | Click the button again |
 | Copy the last text again | Click it in the small window, or tray menu > Copy the last dictation |
 | Send a recording again after a failure | Click "Kept: click to send it again" in the small window, or tray menu > Send the kept recording again |
@@ -82,8 +83,18 @@ dictation failed.
   dictation key can be mapped to this shortcut (Logi Options+: select the
   key, then "Keyboard shortcut"); quit this app while you record the
   combination there, and keep the press-to-start mode.
+- **Second shortcut** (optional): the same dictation with its own language
+  (English next to French, say) and, if you tick **Press Enter after the
+  text**, its own ending: the message leaves in a chat, the line runs in a
+  terminal. Either shortcut stops a recording; the one that started it decides
+  the language and the ending. Enter is only pressed after text that was
+  really typed or pasted, never when it ended up in the clipboard, and never
+  with the first shortcut, the tray icon or the button. The small window shows
+  "+ Enter" during such a dictation. Mind that the text then leaves as it was
+  heard, without a chance to read it first.
 - **Text**: typed as keystrokes (default), pasted with Ctrl+V, or only copied.
-  Line breaks become spaces, so a dictation never presses Enter for you.
+  Line breaks become spaces, so a dictation never presses Enter for you
+  (unless you ask for it with the second shortcut).
 - **Show the small window when the app starts**: turn it off to keep only the
   tray icon. A click on the icon then shows the window, another click or its
   `x` hides it; the shortcut works either way and the icon's colour shows the
@@ -127,13 +138,13 @@ shortcut / tray / button
    audio.rs        microphone (WASAPI) -> mono -> 16 kHz WAV in memory
    api.rs          POST /api/transcriptions/oneshot  (Authorization: Bearer ohn_...)
    focus.rs        bring back the application that was in front, if needed
-   inject.rs       type the text (SendInput), or paste, or copy
+   inject.rs       type the text (SendInput), or paste, or copy; Enter if asked
 ```
 
 `ui/` is the interface (plain HTML, CSS and JavaScript, no build step):
 `index.html` is the small window, `settings.html` the form, `badge.html` the
 mark next to the pointer. `tray.rs` holds the tray icon and the windows,
-`badge.rs` moves the mark, `hotkey.rs` the shortcut, `config.rs` the settings
+`badge.rs` moves the mark, `hotkey.rs` the shortcuts, `config.rs` the settings
 and the key.
 
 ## Development

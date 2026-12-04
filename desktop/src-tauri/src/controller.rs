@@ -1,9 +1,12 @@
 //! The dictation itself: idle, recording, transcribing, and back to idle.
 //!
-//! Everything that can start or stop a dictation (hotkey, tray icon, the
-//! button in the small window) goes through `toggle`, `start`, `stop`,
-//! `cancel` and `retry`. Each change of state is sent to the windows as a
-//! `status` event and mirrored on the tray icon.
+//! Everything that can start or stop a dictation (the shortcuts, the tray
+//! icon, the button in the small window) goes through `toggle`, `start`,
+//! `stop`, `release`, `cancel` and `retry`. Each change of state is sent to
+//! the windows as a `status` event and mirrored on the tray icon.
+//!
+//! What started a dictation (its `Trigger`) stays with it to the end: it
+//! decides the language sent to the server and whether Enter follows the text.
 //!
 //! A recording is never thrown away because the server could not be reached:
 //! from the moment it is sent it is kept in memory until its text has come
@@ -20,7 +23,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::api::{ApiClient, ApiError};
 use crate::audio::Recorder;
-use crate::config::{self, OutputMode, Settings};
+use crate::config::{self, OutputMode, Settings, Trigger};
 use crate::inject::{self, Delivery};
 use crate::{badge, focus, tray};
 
@@ -49,9 +52,12 @@ pub struct Status {
     pub phase: Phase,
     /// A server address and an API key are set
     pub configured: bool,
-    /// The shortcut in effect. Empty when there is none, or when another
+    /// The main shortcut in effect. Empty when there is none, or when another
     /// application already owns the one in the settings.
     pub hotkey: String,
+    /// Enter follows the text: of the dictation in progress, or of the last
+    /// one if its text was typed or pasted
+    pub enter: bool,
     /// Microphone in use, or used last
     pub device: Option<String>,
     /// Result of the last dictation ("Too short") or what went wrong
@@ -79,8 +85,11 @@ struct Inner {
     config_dir: PathBuf,
     settings: Settings,
     api_key: Option<String>,
-    /// The shortcut of the settings is registered with the system
-    hotkey_active: bool,
+    /// The shortcuts of the settings (main, second) are registered with the
+    /// system
+    hotkeys_active: [bool; 2],
+    /// What started the dictation in progress, or the last one
+    trigger: Trigger,
     phase: Phase,
     recorder: Option<Recorder>,
     /// Goes up at every start, stop and cancel. Background work remembers the
@@ -92,11 +101,20 @@ struct Inner {
     is_error: bool,
     last_text: Option<String>,
     delivery: Option<Delivery>,
-    /// The last recording that was sent and whose text has not come back (a
-    /// WAV file). Cleared when a transcription succeeds, replaced when a
-    /// newer recording is sent.
-    pending: Option<Vec<u8>>,
+    /// The last recording that was sent and whose text has not come back.
+    /// Cleared when a transcription succeeds, replaced when a newer recording
+    /// is sent.
+    pending: Option<Kept>,
     last_press: Option<Instant>,
+}
+
+/// A recording waiting to be sent again.
+#[derive(Clone)]
+struct Kept {
+    /// A WAV file
+    wav: Vec<u8>,
+    /// What started it: a new attempt keeps its language and its ending
+    trigger: Trigger,
 }
 
 impl Inner {
@@ -104,11 +122,18 @@ impl Inner {
         Status {
             phase: self.phase,
             configured: !self.settings.server_url.is_empty() && self.api_key.is_some(),
-            hotkey: if self.hotkey_active {
+            hotkey: if self.hotkeys_active[0] {
                 self.settings.hotkey.clone()
             } else {
                 String::new()
             },
+            enter: self.settings.presses_enter(self.trigger)
+                && match self.phase {
+                    Phase::Idle => {
+                        matches!(self.delivery, Some(Delivery::Typed | Delivery::Pasted))
+                    }
+                    Phase::Recording | Phase::Transcribing => true,
+                },
             device: self.device.clone(),
             message: self.message.clone(),
             is_error: self.is_error,
@@ -143,7 +168,8 @@ impl Controller {
                 config_dir,
                 settings,
                 api_key: config::load_api_key(),
-                hotkey_active: false,
+                hotkeys_active: [false; 2],
+                trigger: Trigger::Main,
                 phase: Phase::Idle,
                 recorder: None,
                 generation: 0,
@@ -175,12 +201,13 @@ impl Controller {
         self.inner.lock().unwrap().last_text.clone()
     }
 
-    pub fn hotkey_active(&self) -> bool {
-        self.inner.lock().unwrap().hotkey_active
+    /// Whether the main and the second shortcut are registered with the system.
+    pub fn hotkeys_active(&self) -> [bool; 2] {
+        self.inner.lock().unwrap().hotkeys_active
     }
 
-    pub fn set_hotkey_active(&self, active: bool) {
-        self.inner.lock().unwrap().hotkey_active = active;
+    pub fn set_hotkeys_active(&self, active: [bool; 2]) {
+        self.inner.lock().unwrap().hotkeys_active = active;
     }
 
     /// Show a problem that did not come from a dictation (the shortcut could
@@ -244,8 +271,10 @@ pub fn publish(app: &AppHandle) {
     let _ = app.emit("status", status);
 }
 
-/// One press of the hotkey, the tray icon or the button.
-pub fn toggle(app: &AppHandle) {
+/// One press of a shortcut, the tray icon or the button. `trigger` only
+/// matters when the press starts a dictation: any of them stops or cancels
+/// the one in progress, which keeps what it was started with.
+pub fn toggle(app: &AppHandle, trigger: Trigger) {
     let phase = {
         let state = controller(app);
         let mut inner = state.inner.lock().unwrap();
@@ -260,14 +289,14 @@ pub fn toggle(app: &AppHandle) {
         inner.phase
     };
     match phase {
-        Phase::Idle => start(app),
+        Phase::Idle => start(app, trigger),
         Phase::Recording => stop(app),
         Phase::Transcribing => cancel(app),
     }
 }
 
 /// Open the microphone and start recording.
-pub fn start(app: &AppHandle) {
+pub fn start(app: &AppHandle, trigger: Trigger) {
     let started = {
         let state = controller(app);
         let mut inner = state.inner.lock().unwrap();
@@ -282,6 +311,7 @@ pub fn start(app: &AppHandle) {
                 Ok(recorder) => {
                     inner.device = Some(recorder.device_name.clone());
                     inner.recorder = Some(recorder);
+                    inner.trigger = trigger;
                     inner.phase = Phase::Recording;
                     inner.generation += 1;
                     inner.clear_note();
@@ -366,15 +396,25 @@ pub fn stop(app: &AppHandle) {
             inner.generation,
             inner.settings.clone(),
             inner.api_key.clone().unwrap_or_default(),
+            inner.trigger,
         )
     };
     publish(app);
 
-    let (recorder, generation, settings, key) = job;
+    let (recorder, generation, settings, key, trigger) = job;
     let task_app = app.clone();
     run(app, generation, async move {
-        record_and_send(&task_app, generation, recorder, &settings, &key).await
+        record_and_send(&task_app, generation, recorder, &settings, &key, trigger).await
     });
+}
+
+/// The keys of a held shortcut were let go. Only the shortcut that started
+/// the recording ends it: the other one may be pressed and released meanwhile.
+pub fn release(app: &AppHandle, trigger: Trigger) {
+    let started_it = controller(app).inner.lock().unwrap().trigger == trigger;
+    if started_it {
+        stop(app);
+    }
 }
 
 /// Send the kept recording again (its first attempt failed).
@@ -386,14 +426,15 @@ pub fn retry(app: &AppHandle) {
             return;
         }
         // A copy is sent: the recording stays kept until its text is back
-        let Some(wav) = inner.pending.clone() else {
+        let Some(kept) = inner.pending.clone() else {
             return;
         };
+        inner.trigger = kept.trigger;
         inner.phase = Phase::Transcribing;
         inner.generation += 1;
         inner.clear_note();
         (
-            wav,
+            kept,
             inner.generation,
             inner.settings.clone(),
             inner.api_key.clone().unwrap_or_default(),
@@ -401,10 +442,10 @@ pub fn retry(app: &AppHandle) {
     };
     publish(app);
 
-    let (wav, generation, settings, key) = job;
+    let (kept, generation, settings, key) = job;
     let task_app = app.clone();
     run(app, generation, async move {
-        send(&task_app, generation, wav, &settings, &key).await
+        send(&task_app, generation, kept, &settings, &key).await
     });
 }
 
@@ -440,6 +481,7 @@ async fn record_and_send(
     recorder: Recorder,
     settings: &Settings,
     key: &str,
+    trigger: Trigger,
 ) -> Outcome {
     let device = recorder.device_name.clone();
     let recording = match async_runtime::spawn_blocking(move || recorder.stop()).await {
@@ -454,20 +496,27 @@ async fn record_and_send(
     if recording.peak() < SILENCE_PEAK {
         return Outcome::Failed(format!("No sound from \"{device}\": is it muted?"));
     }
-    send(app, generation, recording.to_wav(), settings, key).await
+    let kept = Kept {
+        wav: recording.to_wav(),
+        trigger,
+    };
+    send(app, generation, kept, settings, key).await
 }
 
 /// Have one recording transcribed and deliver its text.
 async fn send(
     app: &AppHandle,
     generation: u64,
-    wav: Vec<u8>,
+    kept: Kept,
     settings: &Settings,
     key: &str,
 ) -> Outcome {
     // Kept from now until its text is back: a failure, a cancelled wait or
     // a lost connection must not cost the user what they said
-    controller(app).inner.lock().unwrap().pending = Some(wav.clone());
+    controller(app).inner.lock().unwrap().pending = Some(kept.clone());
+    let Kept { wav, trigger } = kept;
+    let language = settings.language_for(trigger);
+    let enter = settings.presses_enter(trigger);
 
     let client = match ApiClient::new(&settings.server_url, key) {
         Ok(client) => client,
@@ -476,7 +525,7 @@ async fn send(
 
     let mut retried = false;
     let transcript = loop {
-        match client.transcribe(wav.clone(), &settings.language).await {
+        match client.transcribe(wav.clone(), language).await {
             Ok(transcript) => break transcript,
             // The connection dropped for a moment (Wi-Fi roaming, a VPN
             // reconnecting): one more attempt before bothering the user. Not
@@ -489,7 +538,8 @@ async fn send(
         }
     };
 
-    let text = inject::normalize(&transcript.text, settings.trailing_space);
+    // No space to separate this text from the next one when Enter ends it
+    let text = inject::normalize(&transcript.text, settings.trailing_space && !enter);
     if text.is_empty() {
         return Outcome::Empty;
     }
@@ -509,7 +559,7 @@ async fn send(
         } else {
             mode
         };
-        inject::deliver(&typed, mode)
+        inject::deliver(&typed, mode, enter)
     })
     .await;
 

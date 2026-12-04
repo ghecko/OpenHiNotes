@@ -54,6 +54,20 @@ pub enum BadgePosition {
     Below,
 }
 
+/// What started a dictation. It decides the language and whether Enter
+/// follows the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Trigger {
+    /// The main shortcut, the tray icon or the button of the small window
+    #[default]
+    Main,
+    /// The second shortcut
+    Second,
+}
+
+/// `second_language` when the second shortcut uses the language of the first
+pub const SAME_LANGUAGE: &str = "same";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -67,6 +81,14 @@ pub struct Settings {
     /// Global shortcut, e.g. "Ctrl+Alt+Space". Empty = none.
     pub hotkey: String,
     pub hotkey_mode: HotkeyMode,
+    /// A second global shortcut, with its own language and ending. Empty = none.
+    pub second_hotkey: String,
+    /// Language of a dictation started with the second shortcut: a code,
+    /// empty = detect, "same" = `language`.
+    pub second_language: String,
+    /// Press Enter after the text of a dictation started with the second
+    /// shortcut (sends the message in a chat, runs the line in a terminal)
+    pub second_send: bool,
     pub output: OutputMode,
     pub tray_click: TrayClick,
     /// Show the small window when the app starts. Off = only the tray icon,
@@ -91,6 +113,9 @@ impl Default for Settings {
             language: String::new(),
             hotkey: "Ctrl+Alt+Space".into(),
             hotkey_mode: HotkeyMode::Toggle,
+            second_hotkey: String::new(),
+            second_language: SAME_LANGUAGE.into(),
+            second_send: false,
             output: OutputMode::Type,
             tray_click: TrayClick::Widget,
             show_at_startup: true,
@@ -116,8 +141,29 @@ impl Settings {
             self.language.clear();
         }
         self.hotkey = self.hotkey.trim().to_string();
+        self.second_hotkey = self.second_hotkey.trim().to_string();
+        self.second_language = self.second_language.trim().to_lowercase();
+        if self.second_language == "auto" {
+            self.second_language.clear();
+        }
         self.max_seconds = self.max_seconds.clamp(MIN_MAX_SECONDS, MAX_MAX_SECONDS);
         self
+    }
+
+    /// Language sent to the server for a dictation started by `trigger`.
+    /// Empty = detect.
+    pub fn language_for(&self, trigger: Trigger) -> &str {
+        match trigger {
+            Trigger::Second if self.second_language != SAME_LANGUAGE => &self.second_language,
+            _ => &self.language,
+        }
+    }
+
+    /// Whether Enter follows the text of a dictation started by `trigger`.
+    /// Only the second shortcut can ask for it: the main shortcut, the tray
+    /// icon and the button never press Enter.
+    pub fn presses_enter(&self, trigger: Trigger) -> bool {
+        trigger == Trigger::Second && self.second_send
     }
 
     pub fn load(dir: &Path) -> Self {
@@ -217,6 +263,41 @@ mod tests {
         // A settings file written before the pointer mark existed
         assert!(s.pointer_badge);
         assert_eq!(s.pointer_badge_position, BadgePosition::Above);
+        // ... and before the second shortcut: none, and nothing presses Enter
+        assert_eq!(s.second_hotkey, "");
+        assert_eq!(s.second_language, SAME_LANGUAGE);
+        assert!(!s.second_send);
+        assert!(!s.presses_enter(Trigger::Main));
+        assert!(!s.presses_enter(Trigger::Second));
+    }
+
+    #[test]
+    fn second_shortcut_has_its_own_language() {
+        let mut s = Settings {
+            language: "fr".into(),
+            ..Settings::default()
+        };
+        // "same" follows the main language, whatever it becomes
+        assert_eq!(s.language_for(Trigger::Main), "fr");
+        assert_eq!(s.language_for(Trigger::Second), "fr");
+        s.second_language = "en".into();
+        assert_eq!(s.language_for(Trigger::Main), "fr");
+        assert_eq!(s.language_for(Trigger::Second), "en");
+        // Empty = detect, only for the second shortcut
+        s.second_language.clear();
+        assert_eq!(s.language_for(Trigger::Main), "fr");
+        assert_eq!(s.language_for(Trigger::Second), "");
+    }
+
+    #[test]
+    fn only_the_second_shortcut_can_press_enter() {
+        let s = Settings {
+            second_send: true,
+            ..Settings::default()
+        };
+        assert!(s.presses_enter(Trigger::Second));
+        assert!(!s.presses_enter(Trigger::Main));
+        assert!(!Settings::default().presses_enter(Trigger::Second));
     }
 
     #[test]
@@ -225,6 +306,8 @@ mod tests {
             server_url: "  https://notes.example/ ".into(),
             language: " Auto ".into(),
             hotkey: " F9 ".into(),
+            second_hotkey: " Ctrl+Alt+Enter ".into(),
+            second_language: " AUTO ".into(),
             max_seconds: 3,
             ..Settings::default()
         }
@@ -232,6 +315,17 @@ mod tests {
         assert_eq!(s.server_url, "https://notes.example/");
         assert_eq!(s.language, "");
         assert_eq!(s.hotkey, "F9");
+        assert_eq!(s.second_hotkey, "Ctrl+Alt+Enter");
+        assert_eq!(s.second_language, "");
+        assert_eq!(
+            Settings {
+                second_language: " Same ".into(),
+                ..Settings::default()
+            }
+            .cleaned()
+            .second_language,
+            SAME_LANGUAGE
+        );
         assert_eq!(s.max_seconds, MIN_MAX_SECONDS);
         assert_eq!(
             Settings {
@@ -253,6 +347,9 @@ mod tests {
             microphone: "HiDock".into(),
             output: OutputMode::Paste,
             hotkey_mode: HotkeyMode::Hold,
+            second_hotkey: "Ctrl+Alt+Enter".into(),
+            second_language: "en".into(),
+            second_send: true,
             show_at_startup: false,
             widget_position: Some((-1200, 40)),
             ..Settings::default()
