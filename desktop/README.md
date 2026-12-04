@@ -91,7 +91,9 @@ dictation failed.
 - **Show a mark next to the mouse pointer during a dictation**: on by
   default. The mark follows the pointer, lets clicks through and never takes
   the focus. Nothing is changed in Windows: the mouse cursors stay as they
-  are.
+  are. **Where the mark sits**: just above the pointer's tip (default), to its
+  right, or below it to the right. At the edge of a screen it goes to the
+  other side of the tip.
 - **Start with Windows**: registers the exe where it currently is. Turn it off
   and on again after moving the exe.
 

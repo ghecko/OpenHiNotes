@@ -1,6 +1,10 @@
 /* The mark next to the mouse pointer. The window around it is transparent
    and lets clicks through; only the disc is drawn. Same colours as the tray
-   icon: red while recording, amber while transcribing. */
+   icon: red while recording, amber while transcribing.
+
+   The disc is pinned to the top-left corner of the window, 4px in, and is
+   24px wide: badge.rs counts on both to put it where it should be. Windows
+   makes the window wider than asked, so nothing here may depend on its size. */
 
 html,
 body {
@@ -11,9 +15,6 @@ body {
 }
 
 body {
-  display: flex;
-  align-items: center;
-  justify-content: center;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -21,6 +22,9 @@ body {
 /* A dark disc with a light rim: readable on a white page and on a terminal */
 #mark {
   display: none;
+  position: absolute;
+  left: 4px;
+  top: 4px;
   align-items: center;
   justify-content: center;
   width: 24px;

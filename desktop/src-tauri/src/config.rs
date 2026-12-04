@@ -41,6 +41,19 @@ pub enum TrayClick {
     Dictate,
 }
 
+/// Where the mark sits, relative to the tip of the mouse pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BadgePosition {
+    /// Centred just above the tip
+    #[default]
+    Above,
+    /// To the right of the tip, at the same height
+    Right,
+    /// Below and to the right, past the arrow
+    Below,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -61,6 +74,7 @@ pub struct Settings {
     pub show_at_startup: bool,
     /// Show a mark next to the mouse pointer while recording and transcribing
     pub pointer_badge: bool,
+    pub pointer_badge_position: BadgePosition,
     /// A recording stops by itself after this long
     pub max_seconds: u32,
     /// Add a space after the text, so two dictations in a row do not stick together
@@ -81,6 +95,7 @@ impl Default for Settings {
             tray_click: TrayClick::Widget,
             show_at_startup: true,
             pointer_badge: true,
+            pointer_badge_position: BadgePosition::Above,
             max_seconds: 300,
             trailing_space: true,
             widget_position: None,
@@ -201,6 +216,7 @@ mod tests {
         assert!(s.show_at_startup);
         // A settings file written before the pointer mark existed
         assert!(s.pointer_badge);
+        assert_eq!(s.pointer_badge_position, BadgePosition::Above);
     }
 
     #[test]

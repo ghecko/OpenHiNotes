@@ -234,7 +234,13 @@ pub fn publish(app: &AppHandle) {
     let state = controller(app);
     let status = state.status();
     tray::refresh(app, &status);
-    badge::update(app, &status, state.settings().pointer_badge);
+    let settings = state.settings();
+    badge::update(
+        app,
+        &status,
+        settings.pointer_badge,
+        settings.pointer_badge_position,
+    );
     let _ = app.emit("status", status);
 }
 

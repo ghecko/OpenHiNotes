@@ -16,14 +16,30 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Manager, Monitor, PhysicalPosition, WebviewWindow};
 
+use crate::config::BadgePosition;
 use crate::controller::{Phase, Status};
 
 pub const BADGE: &str = "badge";
 
-/// Side of the window in logical pixels, as in tauri.conf.json
-const SIZE: f64 = 32.0;
-/// Distance from the pointer's tip to the window, in logical pixels
-const OFFSET: f64 = 14.0;
+// Lengths are in logical pixels; `place` scales them to the screen.
+
+/// Diameter of the disc, as drawn by badge.css
+const DISC: f64 = 24.0;
+/// Where the disc starts inside the window, from its top-left corner
+/// (badge.css). The size of the window itself is never used: Windows makes
+/// it wider than asked.
+const INSET: f64 = 4.0;
+/// Room for the arrow when the disc has to go below the tip instead of above
+const ARROW: f64 = 12.0;
+
+/// Centre of the disc, relative to the tip of the pointer.
+fn offset(position: BadgePosition) -> (f64, f64) {
+    match position {
+        BadgePosition::Above => (0.0, -20.0),
+        BadgePosition::Right => (26.0, 0.0),
+        BadgePosition::Below => (24.0, 28.0),
+    }
+}
 /// Where the window waits while there is nothing to show
 const PARKED: (i32, i32) = (-20_000, -20_000);
 const TICK: Duration = Duration::from_millis(16);
@@ -59,8 +75,8 @@ fn park(window: &WebviewWindow) {
 }
 
 /// Follow the state of the dictation. Called on every status change;
-/// `enabled` is the user's setting.
-pub fn update(app: &AppHandle, status: &Status, enabled: bool) {
+/// `enabled` and `position` are the user's settings.
+pub fn update(app: &AppHandle, status: &Status, enabled: bool, position: BadgePosition) {
     let stamp = STAMP.fetch_add(1, Ordering::SeqCst) + 1;
 
     if enabled && status.phase != Phase::Idle {
@@ -69,7 +85,7 @@ pub fn update(app: &AppHandle, status: &Status, enabled: bool) {
             .is_ok();
         if started {
             let app = app.clone();
-            thread::spawn(move || follow(&app, stamp));
+            thread::spawn(move || follow(&app, stamp, position));
         }
         return;
     }
@@ -93,7 +109,7 @@ pub fn update(app: &AppHandle, status: &Status, enabled: bool) {
 
 /// Keep the window next to the pointer until this session is over.
 #[allow(clippy::manual_is_multiple_of)] // keeps older toolchains building
-fn follow(app: &AppHandle, session: u64) {
+fn follow(app: &AppHandle, session: u64, position: BadgePosition) {
     let Some(window) = window(app) else {
         let _ = SESSION.compare_exchange(session, 0, Ordering::SeqCst, Ordering::SeqCst);
         return;
@@ -109,7 +125,7 @@ fn follow(app: &AppHandle, session: u64) {
     let mut ticks: u32 = 0;
     while SESSION.load(Ordering::SeqCst) == session {
         if let Ok(pointer) = app.cursor_position() {
-            let target = place(pointer.x, pointer.y, &screens);
+            let target = place(pointer.x, pointer.y, position, &screens);
             if last != Some(target) || ticks % REFRESH_TICKS == 0 {
                 let _ = window.set_position(PhysicalPosition::new(target.0, target.1));
                 last = Some(target);
@@ -156,29 +172,41 @@ impl Screen {
     }
 }
 
-/// Top-left corner of the window for a pointer at (x, y), in physical
-/// pixels: below and to the right of the pointer, or on the other side
-/// where that would leave the screen the pointer is on.
-fn place(x: f64, y: f64, screens: &[Screen]) -> (i32, i32) {
+/// Top-left corner of the window for a pointer whose tip is at (x, y), in
+/// physical pixels, so that the disc sits at `position`. Where the disc
+/// would leave the screen the pointer is on, it goes to the opposite side of
+/// the tip, and it is never cut by an edge.
+fn place(x: f64, y: f64, position: BadgePosition, screens: &[Screen]) -> (i32, i32) {
     let screen = screens.iter().find(|s| s.contains(x, y));
     let scale = screen.map_or(1.0, |s| s.scale);
-    let (size, offset) = (SIZE * scale, OFFSET * scale);
+    let radius = DISC / 2.0 * scale;
+    let (dx, dy) = offset(position);
+    let (dx, dy) = (dx * scale, dy * scale);
 
-    let (mut left, mut top) = (x + offset, y + offset);
+    let (mut cx, mut cy) = (x + dx, y + dy);
     if let Some(s) = screen {
-        if left + size > (s.x + s.width) as f64 {
-            left = x - offset - size;
+        let (left, right) = (s.x as f64, (s.x + s.width) as f64);
+        let (top, bottom) = (s.y as f64, (s.y + s.height) as f64);
+        if cx - radius < left || cx + radius > right {
+            cx = x - dx;
         }
-        if top + size > (s.y + s.height) as f64 {
-            top = y - offset - size;
+        if cy - radius < top {
+            // From above the tip to below it: past the arrow, not on it
+            cy = y - dy + ARROW * scale;
+        } else if cy + radius > bottom {
+            cy = y - dy;
         }
+        cx = cx.clamp(left + radius, (right - radius).max(left + radius));
+        cy = cy.clamp(top + radius, (bottom - radius).max(top + radius));
     }
-    (left.round() as i32, top.round() as i32)
+    let corner = radius + INSET * scale;
+    ((cx - corner).round() as i32, (cy - corner).round() as i32)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use BadgePosition::{Above, Below, Right};
 
     const FULL_HD: Screen = Screen {
         x: 0,
@@ -196,39 +224,71 @@ mod tests {
         scale: 1.5,
     };
 
+    /// Centre of the disc for a window placed at `corner`, at 100 %.
+    fn centre(corner: (i32, i32)) -> (i32, i32) {
+        (corner.0 + 16, corner.1 + 16)
+    }
+
     #[test]
-    fn sits_below_and_to_the_right_of_the_pointer() {
-        assert_eq!(place(500.0, 300.0, &[FULL_HD]), (514, 314));
+    fn above_is_centred_on_the_tip_with_a_small_gap() {
+        // Disc from y = 268 to 292: 8 pixels clear of a tip at y = 300
+        assert_eq!(centre(place(500.0, 300.0, Above, &[FULL_HD])), (500, 280));
+    }
+
+    #[test]
+    fn right_and_below_stay_clear_of_the_arrow() {
+        assert_eq!(centre(place(500.0, 300.0, Right, &[FULL_HD])), (526, 300));
+        assert_eq!(centre(place(500.0, 300.0, Below, &[FULL_HD])), (524, 328));
+    }
+
+    #[test]
+    fn the_disc_starts_four_pixels_inside_the_window() {
+        // Window corner = centre - radius (12) - inset (4)
+        assert_eq!(place(500.0, 300.0, Above, &[FULL_HD]), (484, 264));
     }
 
     #[test]
     fn follows_the_scale_of_the_screen_the_pointer_is_on() {
-        // 14 logical pixels are 21 physical ones at 150 %
-        assert_eq!(place(2500.0, 300.0, &[FULL_HD, SCALED]), (2521, 321));
-        assert_eq!(place(500.0, 300.0, &[FULL_HD, SCALED]), (514, 314));
+        // At 150 %: 30 px above the tip, radius 18, inset 6
+        assert_eq!(
+            place(2500.0, 300.0, Above, &[FULL_HD, SCALED]),
+            (2500 - 24, 300 - 30 - 24)
+        );
+        assert_eq!(place(500.0, 300.0, Above, &[FULL_HD, SCALED]), (484, 264));
     }
 
     #[test]
-    fn flips_to_the_other_side_at_the_right_and_bottom_edges() {
-        // Would end at x = 1946: goes left of the pointer instead
-        assert_eq!(place(1900.0, 300.0, &[FULL_HD]), (1900 - 14 - 32, 314));
-        assert_eq!(place(500.0, 1070.0, &[FULL_HD]), (514, 1070 - 14 - 32));
-        assert_eq!(place(1919.0, 1079.0, &[FULL_HD]), (1919 - 46, 1079 - 46));
-        // Still fits: no flip
-        assert_eq!(place(1874.0, 300.0, &[FULL_HD]), (1888, 314));
+    fn at_the_top_edge_above_becomes_below_past_the_arrow() {
+        // Centre 32 px under the tip: the disc starts 20 px under it
+        assert_eq!(centre(place(500.0, 10.0, Above, &[FULL_HD])), (500, 42));
+        // Enough room: stays above
+        assert_eq!(centre(place(500.0, 32.0, Above, &[FULL_HD])), (500, 12));
     }
 
     #[test]
-    fn does_not_spill_onto_the_next_screen() {
-        // Right edge of the first screen, with a second one beyond it
-        let (left, _) = place(1915.0, 300.0, &[FULL_HD, SCALED]);
-        assert!(left + 32 <= 1920);
+    fn at_the_other_edges_the_disc_goes_to_the_opposite_side() {
+        assert_eq!(centre(place(1900.0, 300.0, Right, &[FULL_HD])), (1874, 300));
+        assert_eq!(centre(place(500.0, 1070.0, Below, &[FULL_HD])), (524, 1042));
+        assert_eq!(
+            centre(place(1915.0, 1075.0, Below, &[FULL_HD])),
+            (1891, 1047)
+        );
+    }
+
+    #[test]
+    fn is_never_cut_by_an_edge() {
+        // Above is centred on the tip: at the left edge it slides right
+        assert_eq!(centre(place(3.0, 300.0, Above, &[FULL_HD])), (12, 280));
+        assert_eq!(centre(place(1918.0, 300.0, Above, &[FULL_HD])), (1908, 280));
+        // And does not spill onto the screen next door
+        let (left, _) = place(1915.0, 300.0, Right, &[FULL_HD, SCALED]);
+        assert!(left + 4 + 24 <= 1920);
     }
 
     #[test]
     fn works_without_knowing_the_screens() {
-        assert_eq!(place(100.0, 100.0, &[]), (114, 114));
+        assert_eq!(place(100.0, 100.0, Above, &[]), (84, 64));
         // A pointer outside every known screen (a monitor plugged in since)
-        assert_eq!(place(-500.0, 100.0, &[FULL_HD]), (-486, 114));
+        assert_eq!(centre(place(-500.0, 100.0, Right, &[FULL_HD])), (-474, 100));
     }
 }
