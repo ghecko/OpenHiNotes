@@ -53,7 +53,9 @@ cargo tauri build
 | Start or stop a dictation | `Ctrl+Alt+Space`, or click the button in the small window |
 | Dictate in another language, or send the text straight away | The second shortcut, once set in Settings |
 | Cancel while it transcribes | Click the button again |
-| Copy the last text again | Click it in the small window, or tray menu > Copy the last dictation |
+| Copy the last text again | Click it in the small window, or tray menu > Copy a recent dictation (the first line) |
+| Copy an older text | Tray menu > Copy a recent dictation: the last 10, most recent first |
+| Erase what was just typed | The arrow that appears in the small window, or tray menu > Erase the last dictation |
 | Send a recording again after a failure | Click "Kept: click to send it again" in the small window, or tray menu > Send the kept recording again |
 | Move the small window | Drag it by its text |
 | Hide the small window | Its `x`. The app stays in the tray; the shortcut keeps working |
@@ -121,6 +123,19 @@ key is not in that file: it is in the Windows Credential Manager, under
 - Text cannot be typed into a window that runs as administrator unless this
   app does too (Windows blocks it). The text is then left in the clipboard and
   the small window says "Copied: press Ctrl+V".
+- The last 10 texts can be copied again from the tray menu. They are only
+  kept in memory, never written to disk, and are gone when the app closes or
+  when you pick "Forget them" at the bottom of that list.
+- Erasing the last dictation presses Backspace once per character of the
+  text, in the window it was typed into. The app cannot see what that window
+  holds, so use it right away: it is only right while the text is still as
+  it arrived, with the cursor just after it. To keep the damage of a wrong
+  click small, it is offered for two minutes, once, only for the last
+  dictation, never after a dictation that pressed Enter or only reached the
+  clipboard, and it refuses to act if you have moved to another window (go
+  back to the one with the text and try again). An application that rewrites
+  what is typed (automatic correction, added spaces before punctuation) can
+  leave a character or two, or take one too many.
 - A recording stops by itself after 5 minutes (configurable). The server
   transcribes before it answers, so long recordings mean a long wait.
 - If the server cannot be reached, nothing is lost: the recording is kept in
@@ -143,6 +158,7 @@ shortcut / tray / button
    api.rs          POST /api/transcriptions/oneshot  (Authorization: Bearer ohn_...)
    focus.rs        bring back the application that was in front, if needed
    inject.rs       type the text (SendInput), or paste, or copy; Enter if asked
+   history.rs      the last texts, in memory, for the tray menu
 ```
 
 `ui/` is the interface (plain HTML, CSS and JavaScript, no build step):

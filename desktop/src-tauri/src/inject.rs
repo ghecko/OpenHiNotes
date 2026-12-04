@@ -8,6 +8,10 @@
 //!
 //! Enter is only pressed when the dictation asked for it (the second
 //! shortcut, when set to), and only after text that really reached the window.
+//!
+//! `erase` takes a text back out by pressing Backspace once per character.
+//! There is no way to ask a window what it holds, so this is only right while
+//! the text is still where it was put, with the caret right after it.
 
 use std::time::Duration;
 
@@ -93,6 +97,20 @@ pub fn deliver(text: &str, mode: OutputMode, enter: bool) -> Result<Delivery, St
     Ok(delivery)
 }
 
+/// How many presses of Backspace take `typed` out of a window again.
+///
+/// One per character: a character outside the basic plane (an emoji) reaches
+/// the window as two keystrokes but is one character there.
+pub fn erase_count(typed: &str) -> usize {
+    typed.chars().count()
+}
+
+/// Press Backspace `count` times in the window that has the keyboard focus.
+/// Blocks while doing so: call it off the UI thread.
+pub fn erase(count: usize) -> Result<(), String> {
+    platform::press_backspace(count)
+}
+
 #[cfg(windows)]
 mod platform {
     use std::thread::sleep;
@@ -100,8 +118,8 @@ mod platform {
 
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN,
-        VK_RWIN, VK_SHIFT, VK_V,
+        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_LWIN, VK_MENU,
+        VK_RETURN, VK_RWIN, VK_SHIFT, VK_V,
     };
 
     /// Characters per SendInput call. Small batches with a pause in between:
@@ -137,19 +155,26 @@ mod platform {
         }
     }
 
+    /// Ctrl, Alt, Shift or Win is down right now.
+    fn modifier_held() -> bool {
+        [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+            .iter()
+            // SAFETY: GetAsyncKeyState has no preconditions.
+            .any(|vk| unsafe { GetAsyncKeyState(i32::from(vk.0)) } < 0)
+    }
+
     /// The hotkey's own Ctrl/Alt/Shift/Win may still be down when the text
-    /// arrives; typing then would trigger shortcuts instead of text.
-    fn wait_for_modifiers_released() {
+    /// arrives; typing then would trigger shortcuts instead of text. Returns
+    /// false when they are still down after two seconds.
+    fn wait_for_modifiers_released() -> bool {
         let deadline = Instant::now() + Duration::from_secs(2);
-        let held = || {
-            [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
-                .iter()
-                // SAFETY: GetAsyncKeyState has no preconditions.
-                .any(|vk| unsafe { GetAsyncKeyState(i32::from(vk.0)) } < 0)
-        };
-        while held() && Instant::now() < deadline {
+        while modifier_held() {
+            if Instant::now() >= deadline {
+                return false;
+            }
             sleep(Duration::from_millis(20));
         }
+        true
     }
 
     pub fn type_text(text: &str) -> Result<(), String> {
@@ -194,6 +219,33 @@ mod platform {
             key(VK_RETURN, ENTER_SCAN, KEYEVENTF_KEYUP),
         ])
     }
+
+    const BACKSPACE_SCAN: u16 = 0x0E;
+
+    pub fn press_backspace(count: usize) -> Result<(), String> {
+        // Ctrl+Backspace erases a whole word: never press it with a modifier
+        // down, and stop at once if one goes down on the way
+        const HELD: &str = "Ctrl, Alt, Shift or the Windows key is held down";
+        if !wait_for_modifiers_released() {
+            return Err(HELD.into());
+        }
+        let mut left = count;
+        while left > 0 {
+            if modifier_held() {
+                return Err(HELD.into());
+            }
+            let batch = left.min(CHUNK);
+            let mut inputs = Vec::with_capacity(batch * 2);
+            for _ in 0..batch {
+                inputs.push(key(VK_BACK, BACKSPACE_SCAN, KEYBD_EVENT_FLAGS(0)));
+                inputs.push(key(VK_BACK, BACKSPACE_SCAN, KEYEVENTF_KEYUP));
+            }
+            send(&inputs)?;
+            sleep(PAUSE);
+            left -= batch;
+        }
+        Ok(())
+    }
 }
 
 /// Typing into other applications is only implemented for Windows; elsewhere
@@ -210,6 +262,10 @@ mod platform {
 
     pub fn press_enter() -> Result<(), String> {
         Err("Pressing Enter in other applications is only available on Windows".into())
+    }
+
+    pub fn press_backspace(_count: usize) -> Result<(), String> {
+        Err("Erasing text in other applications is only available on Windows".into())
     }
 }
 
@@ -242,6 +298,17 @@ mod tests {
         assert_eq!(enter_pause(Delivery::Clipboard), None);
         // Pasting is taken in later than keystrokes
         assert!(enter_pause(Delivery::Pasted) > enter_pause(Delivery::Typed));
+    }
+
+    #[test]
+    fn one_backspace_per_character() {
+        assert_eq!(erase_count("Bonjour "), 8);
+        // Accents and other scripts are one character each, whatever their
+        // size in memory
+        assert_eq!(erase_count("ça, 日本"), 6);
+        // Two keystrokes when typed, one character in the window
+        assert_eq!(erase_count("ok 😀"), 4);
+        assert_eq!(erase_count(""), 0);
     }
 
     #[test]

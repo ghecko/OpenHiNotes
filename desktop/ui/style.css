@@ -218,6 +218,15 @@ button.small {
   color: var(--muted-on-navy);
 }
 
+/* The small buttons sit closer to each other than to the text */
+button.small:not([hidden]) + button.small {
+  margin-left: -6px;
+}
+
+button.small[hidden] {
+  display: none;
+}
+
 button.small:hover {
   background: var(--navy-raised);
   color: var(--text-on-navy);

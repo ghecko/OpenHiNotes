@@ -11,6 +11,10 @@
 //! A recording is never thrown away because the server could not be reached:
 //! from the moment it is sent it is kept in memory until its text has come
 //! back, so it can be sent again after a failure or a cancelled wait.
+//!
+//! The last few texts are kept too (in memory only), to be copied again, and
+//! the last one can be erased from the window it was typed into for a short
+//! while after it arrived.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -24,6 +28,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::api::{ApiClient, ApiError};
 use crate::audio::Recorder;
 use crate::config::{self, OutputMode, Settings, Trigger};
+use crate::focus::WindowId;
+use crate::history::History;
 use crate::inject::{self, Delivery};
 use crate::{badge, focus, tray};
 
@@ -37,6 +43,10 @@ const DEBOUNCE: Duration = Duration::from_millis(250);
 const MIC_START_TIMEOUT: Duration = Duration::from_secs(4);
 /// Pause before the one automatic new attempt after a connection error
 const RETRY_DELAY: Duration = Duration::from_millis(1500);
+/// How long the last dictation can be erased. Nothing tells this app what
+/// was typed or clicked since: the longer ago, the less likely the text is
+/// still what sits right before the caret.
+const ERASE_WINDOW: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -63,9 +73,15 @@ pub struct Status {
     /// Result of the last dictation ("Too short") or what went wrong
     pub message: Option<String>,
     pub is_error: bool,
+    /// Goes up each time there is something new to show (a text, a note, an
+    /// error): the same number again is the same result, already shown
+    pub result: u64,
     /// Text of the last dictation, to copy it again
     pub last_text: Option<String>,
     pub delivery: Option<Delivery>,
+    /// The last dictation can still be erased from its window: how many
+    /// characters that removes
+    pub erasable: Option<usize>,
     /// A recording was sent but its text never came back: it can be sent again
     pub can_retry: bool,
 }
@@ -99,8 +115,13 @@ struct Inner {
     device: Option<String>,
     message: Option<String>,
     is_error: bool,
-    last_text: Option<String>,
+    /// Counts what there was to show, see `Status::result`
+    results: u64,
+    /// The last dictations. Never written to disk.
+    history: History,
     delivery: Option<Delivery>,
+    /// Where the last dictation was typed, while it can be erased
+    erasable: Option<Erasable>,
     /// The last recording that was sent and whose text has not come back.
     /// Cleared when a transcription succeeds, replaced when a newer recording
     /// is sent.
@@ -115,6 +136,33 @@ struct Kept {
     wav: Vec<u8>,
     /// What started it: a new attempt keeps its language and its ending
     trigger: Trigger,
+}
+
+/// What it takes to take a dictation back out of the window it went into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Erasable {
+    window: WindowId,
+    /// Presses of Backspace that erase it
+    count: usize,
+    at: Instant,
+}
+
+impl Erasable {
+    fn expired(&self) -> bool {
+        self.at.elapsed() >= ERASE_WINDOW
+    }
+}
+
+/// How many presses of Backspace take a delivered text back out, or None
+/// when it cannot be taken back: it only reached the clipboard, or Enter
+/// followed it (the message is sent, the command has run).
+fn erase_count(delivery: Delivery, enter: bool, typed: &str) -> Option<usize> {
+    match delivery {
+        Delivery::Typed | Delivery::Pasted if !enter => {
+            Some(inject::erase_count(typed)).filter(|&count| count > 0)
+        }
+        _ => None,
+    }
 }
 
 impl Inner {
@@ -137,8 +185,13 @@ impl Inner {
             device: self.device.clone(),
             message: self.message.clone(),
             is_error: self.is_error,
-            last_text: self.last_text.clone(),
+            result: self.results,
+            last_text: self.history.latest().map(str::to_string),
             delivery: self.delivery,
+            erasable: self
+                .erasable
+                .filter(|erasable| self.phase == Phase::Idle && !erasable.expired())
+                .map(|erasable| erasable.count),
             can_retry: self.pending.is_some(),
         }
     }
@@ -147,12 +200,14 @@ impl Inner {
         self.message = Some(message.into());
         self.is_error = is_error;
         self.delivery = None;
+        self.results += 1;
     }
 
     fn clear_note(&mut self) {
         self.message = None;
         self.is_error = false;
         self.delivery = None;
+        self.results += 1;
     }
 }
 
@@ -177,8 +232,10 @@ impl Controller {
                 device: None,
                 message: None,
                 is_error: false,
-                last_text: None,
+                results: 0,
+                history: History::default(),
                 delivery: None,
+                erasable: None,
                 pending: None,
                 last_press: None,
             }),
@@ -197,8 +254,20 @@ impl Controller {
         self.inner.lock().unwrap().api_key.clone()
     }
 
-    pub fn last_text(&self) -> Option<String> {
-        self.inner.lock().unwrap().last_text.clone()
+    /// One of the last dictations, 0 being the most recent.
+    pub fn recent_text(&self, index: usize) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        inner.history.get(index).map(str::to_string)
+    }
+
+    /// The last dictations as menu lines, most recent first.
+    pub fn recent_labels(&self) -> Vec<String> {
+        self.inner.lock().unwrap().history.labels()
+    }
+
+    /// Forget the texts of the last dictations.
+    pub fn forget_recent(&self) {
+        self.inner.lock().unwrap().history.clear();
     }
 
     /// Whether the main and the second shortcut are registered with the system.
@@ -469,7 +538,12 @@ fn run(app: &AppHandle, generation: u64, work: impl Future<Output = Outcome> + S
 /// How a dictation ended.
 enum Outcome {
     /// The server answered with text, and it was delivered
-    Text { text: String, delivery: Delivery },
+    Text {
+        text: String,
+        delivery: Delivery,
+        /// Set when the text can be erased from its window again
+        erasable: Option<Erasable>,
+    },
     /// The server answered: there was nothing to transcribe
     Empty,
     /// Nothing was sent, and why ("Too short")
@@ -562,12 +636,22 @@ async fn send(
         } else {
             mode
         };
-        inject::deliver(&typed, mode, enter)
+        // The window the keystrokes are about to go to, to find the text again
+        let window = focus::foreground();
+        inject::deliver(&typed, mode, enter).map(|delivery| (delivery, window))
     })
     .await;
 
     match delivered {
-        Ok(Ok(delivery)) => Outcome::Text {
+        Ok(Ok((delivery, window))) => Outcome::Text {
+            erasable: window.and_then(|window| {
+                // Counted on the text as typed, with its space at the end
+                erase_count(delivery, enter, &text).map(|count| Erasable {
+                    window,
+                    count,
+                    at: Instant::now(),
+                })
+            }),
             text: text.trim_end().to_string(),
             delivery,
         },
@@ -577,7 +661,7 @@ async fn send(
 }
 
 fn finish(app: &AppHandle, generation: u64, outcome: Outcome) {
-    {
+    let erasable = {
         let state = controller(app);
         let mut inner = state.inner.lock().unwrap();
         if inner.generation != generation {
@@ -586,10 +670,17 @@ fn finish(app: &AppHandle, generation: u64, outcome: Outcome) {
         inner.phase = Phase::Idle;
         inner.task = None;
         match outcome {
-            Outcome::Text { text, delivery } => {
-                inner.last_text = Some(text);
+            Outcome::Text {
+                text,
+                delivery,
+                erasable,
+            } => {
+                inner.history.push(text);
                 inner.clear_note();
                 inner.delivery = Some(delivery);
+                // Only ever the last dictation: an older one is no longer
+                // what sits before the caret
+                inner.erasable = erasable;
                 inner.pending = None;
             }
             Outcome::Empty => {
@@ -599,8 +690,91 @@ fn finish(app: &AppHandle, generation: u64, outcome: Outcome) {
             Outcome::Skipped(reason) => inner.note(reason, false),
             Outcome::Failed(message) => inner.note(message, true),
         }
-    }
+        inner.erasable.is_some()
+    };
     publish(app);
+    if erasable {
+        withdraw_erase_later(app);
+    }
+}
+
+/// Stop offering to erase the last dictation once its time is up.
+fn withdraw_erase_later(app: &AppHandle) {
+    let app = app.clone();
+    async_runtime::spawn(async move {
+        tokio::time::sleep(ERASE_WINDOW + Duration::from_millis(200)).await;
+        let due = {
+            let state = controller(&app);
+            let mut inner = state.inner.lock().unwrap();
+            let expired = inner.erasable.is_some_and(|erasable| erasable.expired());
+            if expired {
+                inner.erasable = None;
+            }
+            // During a dictation the option is not shown anyway, and the
+            // windows are told again when it ends
+            expired && inner.phase == Phase::Idle
+        };
+        if due {
+            publish(&app);
+        }
+    });
+}
+
+/// Take the last dictation back out of the window it was typed into, by
+/// pressing Backspace once per character.
+///
+/// Only in that very window, and only once: pressed anywhere else, or a
+/// second time, the same keys would eat text that has nothing to do with it.
+pub fn erase_last(app: &AppHandle) {
+    let taken = {
+        let state = controller(app);
+        let mut inner = state.inner.lock().unwrap();
+        if inner.phase != Phase::Idle {
+            return;
+        }
+        // Taken out before any key is pressed: a second click finds nothing
+        inner
+            .erasable
+            .take()
+            .filter(|erasable| !erasable.expired())
+            .map(|erasable| (erasable, inner.generation))
+    };
+    publish(app);
+    let Some((erasable, generation)) = taken else {
+        return;
+    };
+
+    let app = app.clone();
+    async_runtime::spawn(async move {
+        let erased = async_runtime::spawn_blocking(move || {
+            if !focus::bring_back(erasable.window) {
+                return Ok(false);
+            }
+            inject::erase(erasable.count).map(|()| true)
+        })
+        .await;
+        {
+            let state = controller(&app);
+            let mut inner = state.inner.lock().unwrap();
+            // A dictation that started meanwhile has the say from here on
+            if inner.generation != generation {
+                return;
+            }
+            let message = match erased {
+                Ok(Ok(true)) => "Erased".to_string(),
+                Ok(Ok(false)) => {
+                    // No key was pressed: it can be tried again from the
+                    // right window
+                    inner.erasable = Some(erasable);
+                    "Not erased: another window is in front".to_string()
+                }
+                Ok(Err(reason)) => format!("Not erased: {reason}"),
+                Err(error) => format!("Not erased: {error}"),
+            };
+            inner.note(message, false);
+        }
+        publish(&app);
+    });
 }
 
 /// End the current recording with an error instead of a transcription.
@@ -638,4 +812,31 @@ pub fn cancel(app: &AppHandle) {
         inner.note("Cancelled", false);
     }
     publish(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_and_pasted_text_can_be_erased() {
+        assert_eq!(erase_count(Delivery::Typed, false, "Bonjour. "), Some(9));
+        assert_eq!(erase_count(Delivery::Pasted, false, "ça va"), Some(5));
+    }
+
+    #[test]
+    fn text_left_in_the_clipboard_is_not_in_any_window() {
+        assert_eq!(erase_count(Delivery::Clipboard, false, "Bonjour"), None);
+    }
+
+    #[test]
+    fn text_followed_by_enter_is_gone() {
+        assert_eq!(erase_count(Delivery::Typed, true, "ls -la"), None);
+        assert_eq!(erase_count(Delivery::Pasted, true, "ls -la"), None);
+    }
+
+    #[test]
+    fn nothing_typed_is_nothing_to_erase() {
+        assert_eq!(erase_count(Delivery::Typed, false, ""), None);
+    }
 }

@@ -1,9 +1,10 @@
 //! The icon in the notification area, its menu, and the two windows.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
     include_image, AppHandle, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
@@ -12,7 +13,7 @@ use tauri::{
 
 use crate::config::{OutputMode, TrayClick, Trigger};
 use crate::controller::{self, Controller, Phase, Status};
-use crate::inject;
+use crate::{history, inject};
 
 pub const WIDGET: &str = "widget";
 pub const SETTINGS: &str = "settings";
@@ -26,11 +27,23 @@ const ICON_BUSY: Image<'static> = include_image!("icons/tray-busy.png");
 /// that time does not start a second one.
 static SETTINGS_OPENING: AtomicBool = AtomicBool::new(false);
 
-/// The menu item whose label follows the state ("Start dictation" / "Stop").
+/// Start of the menu ids of the last dictations: "recent-0" is the latest.
+const RECENT: &str = "recent-";
+const ERASE: &str = "Erase the last dictation";
+
+/// The parts of the menu that follow the state.
 struct TrayMenu {
+    /// "Start dictation" / "Stop and transcribe" / "Cancel"
     dictate: MenuItem<tauri::Wry>,
     retry: MenuItem<tauri::Wry>,
-    copy: MenuItem<tauri::Wry>,
+    /// The last dictations, a click copies one
+    recent: Submenu<tauri::Wry>,
+    /// One line per dictation that can be kept. Only the first ones are in
+    /// the submenu: as many as `shown` has lines.
+    lines: Vec<MenuItem<tauri::Wry>>,
+    /// What the submenu shows now
+    shown: Mutex<Vec<String>>,
+    erase: MenuItem<tauri::Wry>,
     widget: MenuItem<tauri::Wry>,
 }
 
@@ -43,7 +56,19 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         false,
         None::<&str>,
     )?;
-    let copy = MenuItem::with_id(app, "copy", "Copy the last dictation", false, None::<&str>)?;
+    // Filled as dictations come in: until then only its last two lines
+    let forget = MenuItem::with_id(app, "forget", "Forget them", true, None::<&str>)?;
+    let recent = Submenu::with_id_and_items(
+        app,
+        "recent",
+        "Copy a recent dictation",
+        false,
+        &[&PredefinedMenuItem::separator(app)?, &forget],
+    )?;
+    let lines = (0..history::CAPACITY)
+        .map(|index| MenuItem::with_id(app, format!("{RECENT}{index}"), "", true, None::<&str>))
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let erase = MenuItem::with_id(app, "erase", ERASE, false, None::<&str>)?;
     let widget = MenuItem::with_id(app, "widget", "Hide the window", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -51,7 +76,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &dictate, &retry, &copy, &widget, &settings, &separator, &quit,
+            &dictate, &retry, &recent, &erase, &widget, &settings, &separator, &quit,
         ],
     )?;
 
@@ -63,15 +88,21 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "dictate" => controller::toggle(app, Trigger::Main),
             "retry" => controller::retry(app),
-            "copy" => {
-                if let Some(text) = app.state::<Controller>().last_text() {
-                    let _ = inject::deliver(&text, OutputMode::Clipboard, false);
-                }
+            "erase" => controller::erase_last(app),
+            "forget" => {
+                app.state::<Controller>().forget_recent();
+                controller::publish(app);
             }
             "widget" => toggle_widget(app),
             "settings" => open_settings(app),
             "quit" => app.exit(0),
-            _ => {}
+            id => {
+                let index = id.strip_prefix(RECENT).and_then(|n| n.parse().ok());
+                let text = index.and_then(|index| app.state::<Controller>().recent_text(index));
+                if let Some(text) = text {
+                    let _ = inject::deliver(&text, OutputMode::Clipboard, false);
+                }
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -92,7 +123,10 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     app.manage(TrayMenu {
         dictate,
         retry,
-        copy,
+        recent,
+        lines,
+        shown: Mutex::new(Vec::new()),
+        erase,
         widget,
     });
     Ok(())
@@ -115,12 +149,55 @@ pub fn refresh(app: &AppHandle, status: &Status) {
     }
     if let Some(menu) = app.try_state::<TrayMenu>() {
         let _ = menu.dictate.set_text(action);
-        let _ = menu.copy.set_enabled(status.last_text.is_some());
         let _ = menu
             .retry
             .set_enabled(status.can_retry && status.phase == Phase::Idle);
+        let _ = menu.erase.set_text(match status.erasable {
+            Some(1) => format!("{ERASE} (1 character)"),
+            Some(count) => format!("{ERASE} ({count} characters)"),
+            None => ERASE.to_string(),
+        });
+        let _ = menu.erase.set_enabled(status.erasable.is_some());
     }
+    refresh_recent(app);
     refresh_widget_item(app);
+}
+
+/// Bring the submenu of the last dictations in line with what is kept.
+///
+/// Done on the main thread, which reads the list when its turn comes: two
+/// dictations ending close to each other cannot leave the menu on the older
+/// list, and no lock is held by a thread that waits for the main one.
+fn refresh_recent(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(menu) = handle.try_state::<TrayMenu>() {
+            show_recent(&menu, handle.state::<Controller>().recent_labels());
+        }
+    });
+}
+
+fn show_recent(menu: &TrayMenu, labels: Vec<String>) {
+    let mut shown = menu.shown.lock().unwrap();
+    if *shown == labels {
+        return;
+    }
+    for (line, label) in menu.lines.iter().zip(&labels) {
+        let _ = line.set_text(label);
+    }
+    // The lines sit above the separator and "Forget them", in order: add or
+    // take away at the end of them
+    let wanted = labels.len().min(menu.lines.len());
+    let mut count = shown.len();
+    while count < wanted && menu.recent.insert(&menu.lines[count], count).is_ok() {
+        count += 1;
+    }
+    while count > wanted && menu.recent.remove(&menu.lines[count - 1]).is_ok() {
+        count -= 1;
+    }
+    let _ = menu.recent.set_enabled(count > 0);
+    *shown = labels;
+    shown.truncate(count);
 }
 
 fn refresh_widget_item(app: &AppHandle) {

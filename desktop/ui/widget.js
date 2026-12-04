@@ -10,6 +10,7 @@ const grip = document.getElementById('grip');
 const title = document.getElementById('title');
 const detail = document.getElementById('detail');
 const meterFill = document.getElementById('meter-fill');
+const undo = document.getElementById('undo');
 
 /** How long "Typed" or "Too short" stays before the window says "Ready" again. */
 const RESULT_MS = 6000;
@@ -26,6 +27,9 @@ const MIC_LABEL = {
 
 let status = null;
 let resultTimer = null;
+/** The result on show has had its time: the same state sent again (settings
+ *  saved, the erase option running out) must not bring it back. */
+let resultOver = false;
 let shownLevel = 0;
 
 function clock(seconds) {
@@ -50,12 +54,29 @@ function renderReady() {
   setLine(detail, status.can_retry ? RETRY_HINT : status.hotkey || 'Click the microphone');
 }
 
-function render() {
+/** Back to "Ready" once a result or a note has been shown long enough. */
+function restAfter(milliseconds) {
+  resultTimer = setTimeout(() => {
+    resultOver = true;
+    renderReady();
+  }, milliseconds);
+}
+
+function render(previous) {
   if (!status) return;
   clearTimeout(resultTimer);
   body.dataset.phase = status.phase;
   mic.title = MIC_LABEL[status.phase];
   mic.setAttribute('aria-label', MIC_LABEL[status.phase]);
+
+  // Only while the last dictation can still be taken back out of its window
+  undo.hidden = status.erasable == null;
+  if (status.erasable != null) {
+    const label = `Erase the last dictation (${status.erasable} character${status.erasable === 1 ? '' : 's'})`;
+    undo.title = label;
+    undo.setAttribute('aria-label', label);
+  }
+  if (!previous || previous.result !== status.result) resultOver = false;
 
   if (status.phase === 'recording') {
     // "Recording" only shows once the microphone really delivers audio
@@ -88,18 +109,24 @@ function render() {
     setLine(detail, status.can_retry ? RETRY_HINT : '');
     return;
   }
+  if (resultOver) {
+    renderReady();
+    return;
+  }
   if (status.delivery) {
     body.dataset.view = 'result';
     setLine(title, `${DELIVERY_LABEL[status.delivery] || 'Done'}${enterMark()}`);
     setLine(detail, status.last_text || '', 'Click to copy this text again');
-    resultTimer = setTimeout(renderReady, RESULT_MS);
+    restAfter(RESULT_MS);
     return;
   }
   if (status.message) {
     body.dataset.view = 'note';
-    setLine(title, status.message);
-    setLine(detail, status.can_retry ? RETRY_HINT : status.hotkey || '');
-    resultTimer = setTimeout(renderReady, RESULT_MS);
+    // "Not erased: another window is in front" takes both lines
+    const [head, ...rest] = status.message.split(': ');
+    setLine(title, head, status.message);
+    setLine(detail, status.can_retry ? RETRY_HINT : rest.join(': ') || status.hotkey || '', status.message);
+    restAfter(RESULT_MS);
     return;
   }
   renderReady();
@@ -118,6 +145,7 @@ function onLevel({ live, level, seconds, max_seconds: maxSeconds }) {
 }
 
 mic.addEventListener('click', () => invoke('toggle_dictation'));
+undo.addEventListener('click', () => invoke('erase_last_text'));
 document.getElementById('settings').addEventListener('click', () => invoke('open_settings'));
 document.getElementById('hide').addEventListener('click', () => invoke('hide_widget'));
 
@@ -182,7 +210,7 @@ function onGripClick() {
     invoke('copy_last_text').then(() => {
       setLine(title, 'Copied');
       clearTimeout(resultTimer);
-      resultTimer = setTimeout(renderReady, 2000);
+      restAfter(2000);
     });
   }
 }
@@ -191,8 +219,9 @@ function onGripClick() {
 window.addEventListener('contextmenu', (event) => event.preventDefault());
 
 listen('status', (event) => {
+  const previous = status;
   status = event.payload;
-  render();
+  render(previous);
 });
 listen('level', (event) => onLevel(event.payload));
 

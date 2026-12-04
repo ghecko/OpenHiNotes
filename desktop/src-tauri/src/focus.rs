@@ -6,6 +6,10 @@
 //! app's own Settings window. For those, a background thread remembers the
 //! last application window that was in front, and `restore()` brings it back
 //! before the text is typed.
+//!
+//! Erasing a dictation is stricter: it must happen in the very window the
+//! text went into. `foreground()` names that window when the text is typed,
+//! and `bring_back()` only succeeds if it is still the one the user is in.
 
 #[cfg(windows)]
 mod platform {
@@ -72,13 +76,42 @@ mod platform {
             });
     }
 
+    fn last_app_window() -> HWND {
+        HWND(LAST_APP_WINDOW.load(Ordering::Relaxed) as *mut core::ffi::c_void)
+    }
+
     pub fn restore() -> bool {
         // SAFETY: no preconditions.
         let front = unsafe { GetForegroundWindow() };
         if is_app_window(front) {
             return true;
         }
-        let target = HWND(LAST_APP_WINDOW.load(Ordering::Relaxed) as *mut core::ffi::c_void);
+        activate(last_app_window(), front)
+    }
+
+    pub fn foreground() -> Option<isize> {
+        // SAFETY: no preconditions.
+        let front = unsafe { GetForegroundWindow() };
+        is_app_window(front).then_some(front.0 as isize)
+    }
+
+    pub fn bring_back(window: isize) -> bool {
+        let target = HWND(window as *mut core::ffi::c_void);
+        // SAFETY: no preconditions.
+        let front = unsafe { GetForegroundWindow() };
+        if front == target {
+            return true;
+        }
+        // The user moved on to another application, or was in another one
+        // before clicking the tray icon: that is not where the text is
+        if is_app_window(front) || last_app_window() != target {
+            return false;
+        }
+        activate(target, front)
+    }
+
+    /// Put `target` in front, `front` being the window that is there now.
+    fn activate(target: HWND, front: HWND) -> bool {
         // SAFETY: IsWindow accepts any handle value, valid or not.
         if target.is_invalid() || !unsafe { IsWindow(Some(target)) }.as_bool() {
             return false;
@@ -127,7 +160,19 @@ mod platform {
     pub fn restore() -> bool {
         false
     }
+
+    pub fn foreground() -> Option<isize> {
+        None
+    }
+
+    pub fn bring_back(_window: isize) -> bool {
+        false
+    }
 }
+
+/// A window of another application, to find it again later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowId(isize);
 
 /// Start remembering which application window was last in front.
 pub fn start_tracking() {
@@ -139,4 +184,18 @@ pub fn start_tracking() {
 /// no such window to type into.
 pub fn restore() -> bool {
     platform::restore()
+}
+
+/// The application window in front, which is where keystrokes go. None when
+/// this app or the taskbar is in front.
+pub fn foreground() -> Option<WindowId> {
+    platform::foreground().map(WindowId)
+}
+
+/// Make sure `window` is in front, without taking the user out of another
+/// application: it is only brought back from behind this app or the taskbar
+/// (a click on the tray icon), and only if it was the last application window
+/// in front. Returns false when keystrokes would not land in `window`.
+pub fn bring_back(window: WindowId) -> bool {
+    platform::bring_back(window.0)
 }

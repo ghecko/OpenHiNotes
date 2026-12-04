@@ -47,8 +47,14 @@ pub fn resume_hotkey(app: AppHandle) {
 /// Put the last dictation in the clipboard again.
 #[tauri::command]
 pub fn copy_last_text(controller: State<'_, Controller>) -> Result<(), String> {
-    let text = controller.last_text().ok_or("Nothing to copy yet")?;
+    let text = controller.recent_text(0).ok_or("Nothing to copy yet")?;
     inject::deliver(&text, config::OutputMode::Clipboard, false).map(|_| ())
+}
+
+/// Take the last dictation back out of the window it was typed into.
+#[tauri::command]
+pub fn erase_last_text(app: AppHandle) {
+    controller::erase_last(&app);
 }
 
 #[tauri::command]

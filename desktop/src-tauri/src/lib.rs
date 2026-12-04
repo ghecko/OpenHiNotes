@@ -9,6 +9,7 @@ mod commands;
 pub mod config;
 mod controller;
 mod focus;
+mod history;
 mod hotkey;
 pub mod inject;
 mod tray;
@@ -37,6 +38,7 @@ pub fn run() {
             commands::pause_hotkey,
             commands::resume_hotkey,
             commands::copy_last_text,
+            commands::erase_last_text,
             commands::open_settings,
             commands::close_settings,
             commands::hide_widget,
