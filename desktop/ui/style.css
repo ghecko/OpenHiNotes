@@ -160,6 +160,10 @@ body.widget {
   color: var(--teal);
 }
 
+[data-view='result'][data-warn='true'] #title {
+  color: var(--amber);
+}
+
 [data-view='result'] #detail,
 [data-view='error'] #grip,
 [data-phase='idle'][data-retry='true'] #grip {

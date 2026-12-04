@@ -1,12 +1,14 @@
-//! The global shortcuts that start and stop a dictation from any application:
-//! the main one, and an optional second one with its own language and ending.
+//! The global shortcuts, usable from any application: the main one starts
+//! and stops a dictation, an optional second one does the same with its own
+//! language and ending. Two more optional ones act on the last dictation:
+//! one has it checked against the vocabulary, one erases it.
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{
     GlobalShortcutExt, Modifiers, Shortcut, ShortcutEvent, ShortcutState,
 };
 
-use crate::config::{HotkeyMode, Settings, Trigger};
+use crate::config::{HotkeyMode, Settings, Trigger, SHORTCUTS};
 use crate::controller::{self, Controller};
 
 /// Read a shortcut such as "Ctrl+Alt+Space". Empty means no shortcut.
@@ -34,51 +36,98 @@ pub fn parse(text: &str) -> Result<Option<Shortcut>, String> {
     Ok(Some(shortcut))
 }
 
-/// The two shortcuts of some settings: main, then second.
-type Pair = [Option<Shortcut>; 2];
+/// The shortcuts of some settings: main, second, the one that corrects, the
+/// one that erases.
+type Set = [Option<Shortcut>; SHORTCUTS];
+
+/// The same ones as the user wrote them.
+fn texts(settings: &Settings) -> [&String; SHORTCUTS] {
+    [
+        &settings.hotkey,
+        &settings.second_hotkey,
+        &settings.correct_hotkey,
+        &settings.erase_hotkey,
+    ]
+}
+
+/// What a shortcut does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    /// Start or stop a dictation
+    Dictate(Trigger),
+    /// Check the last dictation against the vocabulary
+    Correct,
+    /// Take the last dictation back out of its window
+    Erase,
+}
 
 /// The shortcuts a form asks for, or why they cannot be used.
-fn wanted(settings: &Settings) -> Result<Pair, String> {
+fn wanted(settings: &Settings) -> Result<Set, String> {
     let main = parse(&settings.hotkey)?;
     let second = parse(&settings.second_hotkey)?;
+    let correct = parse(&settings.correct_hotkey)?;
+    let erase = parse(&settings.erase_hotkey)?;
     if second.is_some() && second == main {
         return Err("The two shortcuts are the same: choose another one for the second".into());
     }
-    Ok([main, second])
+    if correct.is_some() && (correct == main || correct == second) {
+        return Err(
+            "The shortcut that corrects is already one that dictates: choose another one".into(),
+        );
+    }
+    if erase.is_some() && [main, second, correct].contains(&erase) {
+        return Err(
+            "The shortcut that erases already does something else: choose another one".into(),
+        );
+    }
+    Ok([main, second, correct, erase])
 }
 
 /// The shortcuts of saved settings. One that cannot be read counts as none,
-/// and so does a second one equal to the main one (a file edited by hand).
-fn saved(settings: &Settings) -> Pair {
+/// and so does one equal to a shortcut before it (a file edited by hand).
+fn saved(settings: &Settings) -> Set {
     let main = parse(&settings.hotkey).ok().flatten();
     let second = parse(&settings.second_hotkey)
         .ok()
         .flatten()
         .filter(|second| Some(*second) != main);
-    [main, second]
+    let correct = parse(&settings.correct_hotkey)
+        .ok()
+        .flatten()
+        .filter(|correct| Some(*correct) != main && Some(*correct) != second);
+    let erase = parse(&settings.erase_hotkey)
+        .ok()
+        .flatten()
+        .filter(|erase| ![main, second, correct].contains(&Some(*erase)));
+    [main, second, correct, erase]
 }
 
-/// Which of the saved shortcuts was pressed.
-fn trigger_of(settings: &Settings, pressed: &Shortcut) -> Trigger {
-    if saved(settings)[1].as_ref() == Some(pressed) {
-        Trigger::Second
+/// What the saved shortcut that was pressed does.
+fn action_of(settings: &Settings, pressed: &Shortcut) -> Action {
+    let [_, second, correct, erase] = saved(settings);
+    if erase.as_ref() == Some(pressed) {
+        Action::Erase
+    } else if correct.as_ref() == Some(pressed) {
+        Action::Correct
+    } else if second.as_ref() == Some(pressed) {
+        Action::Dictate(Trigger::Second)
     } else {
-        Trigger::Main
+        Action::Dictate(Trigger::Main)
     }
 }
 
-/// Make sure each shortcut of `pair` is registered, and say which ones are.
-fn register(app: &AppHandle, pair: &Pair) -> [bool; 2] {
+/// Make sure each shortcut of `set` is registered, and say which ones are.
+fn register(app: &AppHandle, set: &Set) -> [bool; SHORTCUTS] {
     let shortcuts = app.global_shortcut();
-    pair.map(|shortcut| {
+    set.map(|shortcut| {
         shortcut.is_some_and(|s| shortcuts.is_registered(s) || shortcuts.register(s).is_ok())
     })
 }
 
-/// Let go of the shortcuts of `pair` that `keep` does not hold.
-fn unregister(app: &AppHandle, pair: &Pair, keep: &Pair) {
+/// Let go of the shortcuts of `set` that `keep` does not hold.
+fn unregister(app: &AppHandle, set: &Set, keep: &Set) {
     let shortcuts = app.global_shortcut();
-    for shortcut in pair.iter().flatten() {
+    for shortcut in set.iter().flatten() {
         if !keep.contains(&Some(*shortcut)) {
             let _ = shortcuts.unregister(*shortcut);
         }
@@ -94,7 +143,7 @@ pub fn apply(app: &AppHandle, previous: &Settings, settings: &Settings) -> Resul
 
     unregister(app, &old, &new);
     let active = register(app, &new);
-    let refused = (0..2).find(|&slot| new[slot].is_some() && !active[slot]);
+    let refused = (0..new.len()).find(|&slot| new[slot].is_some() && !active[slot]);
     let Some(slot) = refused else {
         controller.set_hotkeys_active(active);
         return Ok(());
@@ -103,7 +152,7 @@ pub fn apply(app: &AppHandle, previous: &Settings, settings: &Settings) -> Resul
     // Registration only fails when the combination is already taken
     unregister(app, &new, &old);
     controller.set_hotkeys_active(register(app, &old));
-    let text = [&settings.hotkey, &settings.second_hotkey][slot].trim();
+    let text = texts(settings)[slot].trim();
     Err(format!(
         "\"{text}\" is already used by another application: choose another shortcut"
     ))
@@ -113,19 +162,19 @@ pub fn apply(app: &AppHandle, previous: &Settings, settings: &Settings) -> Resul
 /// otherwise pressing a current combination there would start a dictation
 /// instead of reaching the field.
 pub fn pause(app: &AppHandle) {
-    let pair = saved(&app.state::<Controller>().settings());
-    unregister(app, &pair, &[None, None]);
+    let set = saved(&app.state::<Controller>().settings());
+    unregister(app, &set, &[None; SHORTCUTS]);
 }
 
 /// Take the saved shortcuts: when the app starts, and after `pause`. Each
-/// one stands alone, a second shortcut that is taken does not cost the main
-/// one. Returns the shortcuts that could not be had.
+/// one stands alone, a shortcut that is taken does not cost the others.
+/// Returns the shortcuts that could not be had.
 pub fn resume(app: &AppHandle) -> Vec<String> {
     let controller = app.state::<Controller>();
     let settings = controller.settings();
     let active = register(app, &saved(&settings));
     controller.set_hotkeys_active(active);
-    [&settings.hotkey, &settings.second_hotkey]
+    texts(&settings)
         .into_iter()
         .zip(active)
         .filter(|(text, active)| !text.is_empty() && !active)
@@ -136,7 +185,22 @@ pub fn resume(app: &AppHandle) -> Vec<String> {
 /// Called by the plugin whenever a registered shortcut is pressed or released.
 pub fn on_event(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
     let settings = app.state::<Controller>().settings();
-    let trigger = trigger_of(&settings, shortcut);
+    let pressed = event.state == ShortcutState::Pressed;
+    let trigger = match action_of(&settings, shortcut) {
+        Action::Dictate(trigger) => trigger,
+        Action::Correct => {
+            if pressed {
+                controller::correct_last(app);
+            }
+            return;
+        }
+        Action::Erase => {
+            if pressed {
+                controller::erase_last(app);
+            }
+            return;
+        }
+    };
     match (settings.hotkey_mode, event.state) {
         (HotkeyMode::Toggle, ShortcutState::Pressed) => controller::toggle(app, trigger),
         (HotkeyMode::Hold, ShortcutState::Pressed) => controller::start(app, trigger),
@@ -213,7 +277,7 @@ mod tests {
         // No second shortcut, or only a second one: both are fine
         assert_eq!(wanted(&with("F9", "")).unwrap()[1], None);
         assert_eq!(wanted(&with("", "F9")).unwrap()[0], None);
-        assert_eq!(wanted(&with("", "")).unwrap(), [None, None]);
+        assert_eq!(wanted(&with("", "")).unwrap(), [None; SHORTCUTS]);
     }
 
     #[test]
@@ -236,14 +300,76 @@ mod tests {
     }
 
     #[test]
-    fn the_pressed_shortcut_picks_the_trigger() {
-        let settings = with("Ctrl+Alt+Space", "Ctrl+Alt+Enter");
+    fn the_pressed_shortcut_picks_what_happens() {
+        let settings = Settings {
+            correct_hotkey: "Ctrl+Alt+C".into(),
+            ..with("Ctrl+Alt+Space", "Ctrl+Alt+Enter")
+        };
         let main = parse("Ctrl+Alt+Space").unwrap().unwrap();
         let second = parse("Ctrl+Alt+Enter").unwrap().unwrap();
-        assert_eq!(trigger_of(&settings, &main), Trigger::Main);
-        assert_eq!(trigger_of(&settings, &second), Trigger::Second);
+        let correct = parse("Ctrl+Alt+C").unwrap().unwrap();
+        assert_eq!(action_of(&settings, &main), Action::Dictate(Trigger::Main));
+        assert_eq!(
+            action_of(&settings, &second),
+            Action::Dictate(Trigger::Second)
+        );
+        assert_eq!(action_of(&settings, &correct), Action::Correct);
         // Same shortcut twice in the file: it stays the main one
         let twice = with("Ctrl+Alt+Space", "Ctrl+Alt+Space");
-        assert_eq!(trigger_of(&twice, &main), Trigger::Main);
+        assert_eq!(action_of(&twice, &main), Action::Dictate(Trigger::Main));
+    }
+
+    #[test]
+    fn the_shortcut_that_erases_is_one_of_its_own() {
+        let erasing = |erase: &str| Settings {
+            correct_hotkey: "Ctrl+Alt+C".into(),
+            erase_hotkey: erase.into(),
+            ..with("Ctrl+Alt+Space", "Ctrl+Alt+Enter")
+        };
+        let set = wanted(&erasing("Ctrl+Alt+Backspace")).unwrap();
+        assert!(set.iter().all(Option::is_some));
+        let erase = parse("Ctrl+Alt+Backspace").unwrap().unwrap();
+        assert_eq!(
+            action_of(&erasing("Ctrl+Alt+Backspace"), &erase),
+            Action::Erase
+        );
+        assert_eq!(wanted(&erasing("")).unwrap()[3], None);
+        for taken in ["Ctrl+Alt+Space", "Ctrl+Alt+Enter", "ctrl+alt+c"] {
+            let error = wanted(&erasing(taken)).unwrap_err();
+            assert!(error.contains("already does something else"), "{error}");
+            // In a file edited by hand, the other three keep what they do
+            let set = saved(&erasing(taken));
+            assert!(set[..3].iter().all(Option::is_some));
+            assert_eq!(set[3], None);
+            let pressed = parse(taken).unwrap().unwrap();
+            assert_ne!(action_of(&erasing(taken), &pressed), Action::Erase);
+        }
+    }
+
+    #[test]
+    fn the_shortcut_that_corrects_is_one_of_its_own() {
+        let correcting = |correct: &str| Settings {
+            correct_hotkey: correct.into(),
+            ..with("Ctrl+Alt+Space", "Ctrl+Alt+Enter")
+        };
+        assert!(wanted(&correcting("Ctrl+Alt+C")).unwrap()[2].is_some());
+        assert_eq!(wanted(&correcting("")).unwrap()[2], None);
+        for taken in ["Ctrl+Alt+Space", "ctrl+alt+enter"] {
+            let error = wanted(&correcting(taken)).unwrap_err();
+            assert!(error.contains("already one that dictates"), "{error}");
+        }
+        let error = wanted(&correcting("C")).unwrap_err();
+        assert!(error.contains("add Ctrl, Alt or Win"), "{error}");
+        // In a file edited by hand it never costs a dictation shortcut
+        let set = saved(&correcting("Ctrl+Alt+Space"));
+        assert!(set[0].is_some() && set[1].is_some());
+        assert_eq!(set[2], None);
+        assert_eq!(
+            action_of(
+                &correcting("Ctrl+Alt+Space"),
+                &parse("Ctrl+Alt+Space").unwrap().unwrap()
+            ),
+            Action::Dictate(Trigger::Main)
+        );
     }
 }

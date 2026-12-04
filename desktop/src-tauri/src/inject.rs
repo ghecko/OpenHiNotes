@@ -111,6 +111,33 @@ pub fn erase(count: usize) -> Result<(), String> {
     platform::press_backspace(count)
 }
 
+/// What it takes to turn `old`, as it sits right before the caret, into
+/// `new`: how many characters to erase from its end, and what to type then.
+/// The beginning they share is left alone, so that a word corrected near the
+/// end of a long text does not have the whole text typed again.
+pub fn retype<'a>(old: &str, new: &'a str) -> (usize, &'a str) {
+    let shared = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(before, after)| before == after)
+        .count();
+    let kept = new
+        .char_indices()
+        .nth(shared)
+        .map_or(new.len(), |(offset, _)| offset);
+    (erase_count(old) - shared, &new[kept..])
+}
+
+/// Replace the end of the text before the caret: erase `count` characters,
+/// then deliver `tail` the way the text was delivered (`mode`). Blocks.
+pub fn replace_tail(count: usize, tail: &str, mode: OutputMode) -> Result<Delivery, String> {
+    erase(count)?;
+    if tail.is_empty() {
+        return Ok(Delivery::Typed);
+    }
+    deliver(tail, mode, false)
+}
+
 #[cfg(windows)]
 mod platform {
     use std::thread::sleep;
@@ -309,6 +336,25 @@ mod tests {
         // Two keystrokes when typed, one character in the window
         assert_eq!(erase_count("ok 😀"), 4);
         assert_eq!(erase_count(""), 0);
+    }
+
+    #[test]
+    fn only_what_changed_is_typed_again() {
+        // The end changes: the start stays in the window
+        assert_eq!(
+            retype("Je relance vox up. ", "Je relance VoxHub. "),
+            (8, "VoxHub. ")
+        );
+        // Nothing changes: nothing to do
+        assert_eq!(retype("Bonjour. ", "Bonjour. "), (0, ""));
+        // Everything changes
+        assert_eq!(retype("vox up", "VoxHub"), (6, "VoxHub"));
+        // Shorter and longer
+        assert_eq!(retype("abc def", "abc"), (4, ""));
+        assert_eq!(retype("abc", "abc def"), (0, " def"));
+        // Counted in characters, cut between characters
+        assert_eq!(retype("été à vox", "été à Vox"), (3, "Vox"));
+        assert_eq!(retype("😀 vox", "😀 Vox"), (3, "Vox"));
     }
 
     #[test]

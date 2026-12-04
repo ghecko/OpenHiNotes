@@ -15,6 +15,9 @@ const fields = {
   secondHotkey: $('second-hotkey'),
   secondLanguage: $('second-language'),
   secondSend: $('second-send'),
+  correction: $('correction'),
+  correctHotkey: $('correct-hotkey'),
+  eraseHotkey: $('erase-hotkey'),
   trailingSpace: $('trailing-space'),
   showAtStartup: $('show-at-startup'),
   pointerBadge: $('pointer-badge'),
@@ -25,7 +28,7 @@ const fields = {
 
 let hasSavedKey = false;
 /** The shortcuts the form holds. A field shows its own, or "Press the keys…" while it listens. */
-const hotkeys = { main: '', second: '' };
+const hotkeys = { main: '', second: '', correct: '', erase: '' };
 
 // The second shortcut offers the same languages as the first, after "Same as the first shortcut"
 for (const option of fields.language.options) {
@@ -61,12 +64,19 @@ function show(view) {
   setSelect(fields.maxSeconds, s.max_seconds, `${s.max_seconds} seconds`);
   hotkeys.main = s.hotkey;
   hotkeys.second = s.second_hotkey;
+  hotkeys.correct = s.correct_hotkey;
+  hotkeys.erase = s.erase_hotkey;
   fields.hotkey.value = hotkeys.main;
   fields.secondHotkey.value = hotkeys.second;
+  fields.correctHotkey.value = hotkeys.correct;
+  fields.eraseHotkey.value = hotkeys.erase;
+  fields.correction.value = s.correction;
   const notActive = (shortcut, active) =>
     shortcut && !active ? `${shortcut} is not active: another application already uses it. Choose another shortcut.` : '';
   say($('hotkey-warning'), notActive(s.hotkey, view.hotkey_active), 'warning');
   say($('second-hotkey-warning'), notActive(s.second_hotkey, view.second_hotkey_active), 'warning');
+  say($('correct-hotkey-warning'), notActive(s.correct_hotkey, view.correct_hotkey_active), 'warning');
+  say($('erase-hotkey-warning'), notActive(s.erase_hotkey, view.erase_hotkey_active), 'warning');
   setSelect(fields.secondLanguage, s.second_language, s.second_language);
   fields.secondSend.checked = s.second_send;
   setRadio('hotkey-mode', s.hotkey_mode);
@@ -96,6 +106,9 @@ function collect() {
       second_hotkey: hotkeys.second,
       second_language: fields.secondLanguage.value,
       second_send: fields.secondSend.checked,
+      correction: fields.correction.value || 'off',
+      correct_hotkey: hotkeys.correct,
+      erase_hotkey: hotkeys.erase,
       output: radio('output') || 'type',
       tray_click: radio('tray-click') || 'widget',
       max_seconds: Number(fields.maxSeconds.value) || 300,
@@ -232,6 +245,8 @@ function captureShortcut(field, clearButton, slot) {
 
 captureShortcut(fields.hotkey, $('hotkey-clear'), 'main');
 captureShortcut(fields.secondHotkey, $('second-hotkey-clear'), 'second');
+captureShortcut(fields.correctHotkey, $('correct-hotkey-clear'), 'correct');
+captureShortcut(fields.eraseHotkey, $('erase-hotkey-clear'), 'erase');
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();

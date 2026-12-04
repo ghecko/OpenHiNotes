@@ -39,6 +39,7 @@ pub fn run() {
             commands::resume_hotkey,
             commands::copy_last_text,
             commands::erase_last_text,
+            commands::correct_last_text,
             commands::open_settings,
             commands::close_settings,
             commands::hide_widget,

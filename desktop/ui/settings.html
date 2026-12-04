@@ -96,6 +96,41 @@
           Sends the message in a chat, runs the line in a terminal. The text leaves as it was heard, without a
           chance to read it first. Never with the first shortcut, the tray icon or the button.
         </p>
+
+        <label for="erase-hotkey">Shortcut that erases the last dictation (optional)</label>
+        <div class="row">
+          <input id="erase-hotkey" type="text" readonly placeholder="None: click here, then press the keys" />
+          <button type="button" id="erase-hotkey-clear">None</button>
+        </div>
+        <p class="hint">
+          Presses Backspace once per character of the text, in the window it was typed into: the same as the
+          arrow of the small window. Once, within two minutes, and not after a dictation that pressed Enter.
+        </p>
+        <p class="result" id="erase-hotkey-warning" role="status"></p>
+      </section>
+
+      <section>
+        <h2>Vocabulary</h2>
+        <label for="correction">Put back the terms of my vocabulary</label>
+        <select id="correction">
+          <option value="off">Never</option>
+          <option value="ask">When I ask, after the text is typed</option>
+          <option value="always">In every dictation, before it is typed</option>
+        </select>
+        <p class="hint">
+          The server's language model looks for words that were misheard for a term of your OpenHiNotes
+          vocabulary, and only those terms can take their place. "When I ask": the text is typed as heard; within
+          two minutes, the shortcut below, the "A" button of the small window or the tray menu replaces the words
+          that change, where they were typed. "In every dictation" adds the model's answer time to each one; without an
+          answer after 12 seconds, the text is typed as heard.
+        </p>
+
+        <label for="correct-hotkey">Shortcut that corrects the last dictation (optional)</label>
+        <div class="row">
+          <input id="correct-hotkey" type="text" readonly placeholder="None: click here, then press the keys" />
+          <button type="button" id="correct-hotkey-clear">None</button>
+        </div>
+        <p class="result" id="correct-hotkey-warning" role="status"></p>
       </section>
 
       <section>

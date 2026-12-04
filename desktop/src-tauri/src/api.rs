@@ -11,6 +11,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IDENTITY_TIMEOUT: Duration = Duration::from_secs(20);
 /// The server transcribes before it answers, so this covers upload + transcription
 const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(300);
+/// The server gives its LLM 30 seconds to check a text
+pub const CORRECT_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// What a key is and whose it is (`GET /api/api-keys/current`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -30,6 +32,24 @@ pub struct Identity {
 pub struct Transcript {
     pub text: String,
     pub language: Option<String>,
+}
+
+/// A dictated text after the server restored the user's vocabulary in it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Corrected {
+    pub text: String,
+    #[serde(default)]
+    pub replacements: Vec<Replacement>,
+    /// Why nothing was looked for: "no_vocabulary"
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Words of the text and the vocabulary term that took their place.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Replacement {
+    pub from: String,
+    pub to: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -195,6 +215,33 @@ impl ApiClient {
             .await
             .map_err(|_| self.not_openhinotes())?;
         Ok(body.into_transcript())
+    }
+
+    /// Have the server's LLM restore the user's vocabulary in `text`. The
+    /// server only ever puts vocabulary terms in place of words of the text.
+    pub async fn correct(&self, text: &str, timeout: Duration) -> Result<Corrected, ApiError> {
+        let response = self
+            .http
+            .post(format!("{}/api/transcriptions/oneshot/correct", self.base))
+            .bearer_auth(&self.key)
+            .json(&serde_json::json!({ "text": text }))
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|e| self.network_error(e))?;
+        let response = check(response).await.map_err(|error| match error {
+            // An OpenHiNotes from before this route
+            ApiError::Server { status: 404, .. } | ApiError::Server { status: 405, .. } => {
+                ApiError::Unexpected(
+                    "this server cannot correct dictations yet (update OpenHiNotes)".into(),
+                )
+            }
+            other => other,
+        })?;
+        response
+            .json::<Corrected>()
+            .await
+            .map_err(|_| self.not_openhinotes())
     }
 
     fn network_error(&self, e: reqwest::Error) -> ApiError {
@@ -374,6 +421,22 @@ mod tests {
             Some("Field required")
         );
         assert_eq!(error_detail("<html>Bad gateway</html>"), None);
+    }
+
+    #[test]
+    fn a_correction_is_read_with_or_without_its_details() {
+        let full: Corrected = serde_json::from_str(
+            r#"{"text": "Je relance VoxHub.", "changed": true, "reason": null, "model": "m", "seconds": 0.4,
+                "replacements": [{"from": "vox up", "to": "VoxHub"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(full.text, "Je relance VoxHub.");
+        assert_eq!(full.replacements.len(), 1);
+        assert_eq!(full.replacements[0].to, "VoxHub");
+        let bare: Corrected =
+            serde_json::from_str(r#"{"text": "ok", "reason": "no_vocabulary"}"#).unwrap();
+        assert!(bare.replacements.is_empty());
+        assert_eq!(bare.reason.as_deref(), Some("no_vocabulary"));
     }
 
     #[test]

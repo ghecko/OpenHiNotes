@@ -44,6 +44,7 @@ struct TrayMenu {
     /// What the submenu shows now
     shown: Mutex<Vec<String>>,
     erase: MenuItem<tauri::Wry>,
+    correct: MenuItem<tauri::Wry>,
     widget: MenuItem<tauri::Wry>,
 }
 
@@ -69,6 +70,13 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .map(|index| MenuItem::with_id(app, format!("{RECENT}{index}"), "", true, None::<&str>))
         .collect::<tauri::Result<Vec<_>>>()?;
     let erase = MenuItem::with_id(app, "erase", ERASE, false, None::<&str>)?;
+    let correct = MenuItem::with_id(
+        app,
+        "correct",
+        "Correct the last dictation",
+        false,
+        None::<&str>,
+    )?;
     let widget = MenuItem::with_id(app, "widget", "Hide the window", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -76,7 +84,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &dictate, &retry, &recent, &erase, &widget, &settings, &separator, &quit,
+            &dictate, &retry, &recent, &correct, &erase, &widget, &settings, &separator, &quit,
         ],
     )?;
 
@@ -89,6 +97,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             "dictate" => controller::toggle(app, Trigger::Main),
             "retry" => controller::retry(app),
             "erase" => controller::erase_last(app),
+            "correct" => controller::correct_last(app),
             "forget" => {
                 app.state::<Controller>().forget_recent();
                 controller::publish(app);
@@ -127,6 +136,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         lines,
         shown: Mutex::new(Vec::new()),
         erase,
+        correct,
         widget,
     });
     Ok(())
@@ -141,6 +151,9 @@ pub fn refresh(app: &AppHandle, status: &Status) {
             "OpenHiNotes Dictation: recording",
             "Stop and transcribe",
         ),
+        Phase::Transcribing if status.correcting => {
+            (ICON_BUSY, "OpenHiNotes Dictation: correcting", "Cancel")
+        }
         Phase::Transcribing => (ICON_BUSY, "OpenHiNotes Dictation: transcribing", "Cancel"),
     };
     if let Some(tray) = app.tray_by_id(TRAY) {
@@ -158,6 +171,7 @@ pub fn refresh(app: &AppHandle, status: &Status) {
             None => ERASE.to_string(),
         });
         let _ = menu.erase.set_enabled(status.erasable.is_some());
+        let _ = menu.correct.set_enabled(status.correctable);
     }
     refresh_recent(app);
     refresh_widget_item(app);

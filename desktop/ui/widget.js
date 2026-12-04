@@ -11,6 +11,7 @@ const title = document.getElementById('title');
 const detail = document.getElementById('detail');
 const meterFill = document.getElementById('meter-fill');
 const undo = document.getElementById('undo');
+const fix = document.getElementById('fix');
 
 /** How long "Typed" or "Too short" stays before the window says "Ready" again. */
 const RESULT_MS = 6000;
@@ -76,6 +77,8 @@ function render(previous) {
     undo.title = label;
     undo.setAttribute('aria-label', label);
   }
+  // Only while the last dictation is still where its words can be replaced
+  fix.hidden = !status.correctable;
   if (!previous || previous.result !== status.result) resultOver = false;
 
   if (status.phase === 'recording') {
@@ -87,7 +90,7 @@ function render(previous) {
   }
   if (status.phase === 'transcribing') {
     body.dataset.view = 'transcribing';
-    setLine(title, `Transcribing…${enterMark()}`);
+    setLine(title, status.correcting ? 'Correcting…' : `Transcribing…${enterMark()}`);
     setLine(detail, 'Click the button to cancel');
     return;
   }
@@ -115,7 +118,12 @@ function render(previous) {
   }
   if (status.delivery) {
     body.dataset.view = 'result';
-    setLine(title, `${DELIVERY_LABEL[status.delivery] || 'Done'}${enterMark()}`);
+    // Typed as heard because its check against the vocabulary failed
+    body.dataset.warn = status.correction_error ? 'true' : 'false';
+    let label = DELIVERY_LABEL[status.delivery] || 'Done';
+    if (status.correction_error) label = 'Not corrected';
+    else if (status.corrected) label = status.delivery === 'clipboard' ? 'Corrected: Ctrl+V' : 'Corrected';
+    setLine(title, `${label}${enterMark()}`, status.correction_error || '');
     setLine(detail, status.last_text || '', 'Click to copy this text again');
     restAfter(RESULT_MS);
     return;
@@ -146,6 +154,7 @@ function onLevel({ live, level, seconds, max_seconds: maxSeconds }) {
 
 mic.addEventListener('click', () => invoke('toggle_dictation'));
 undo.addEventListener('click', () => invoke('erase_last_text'));
+fix.addEventListener('click', () => invoke('correct_last_text'));
 document.getElementById('settings').addEventListener('click', () => invoke('open_settings'));
 document.getElementById('hide').addEventListener('click', () => invoke('hide_widget'));
 

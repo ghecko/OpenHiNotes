@@ -9,6 +9,27 @@ Any microphone works, including a HiDock H1 or P1 plugged in over USB.
 It needs an OpenHiNotes server with API keys enabled, see
 [docs/API_KEYS.md](../docs/API_KEYS.md).
 
+## Install
+
+Download `OpenHiNotes Dictation_<version>_x64-setup.exe` from the
+[releases](https://github.com/ghecko/OpenHiNotes/releases) of the project
+(the ones named "OpenHiNotes Dictation") and run it. It installs for the
+current user only, without administrator rights, and adds the app to the
+Start menu. To update, run the installer of the newer version: settings and
+key are kept. To remove the app, use Windows Settings > Apps.
+
+- The installer is not signed. Windows SmartScreen may show "Windows
+  protected your PC" the first time: check the file against the `.sha256`
+  published next to it (`Get-FileHash .\"OpenHiNotes Dictation_<version>_x64-setup.exe"`
+  in PowerShell), then "More info" > "Run anyway".
+- Uninstalling leaves your API key in the Windows Credential Manager. Remove
+  it first with "Forget the saved key" in the app's Settings, or revoke the
+  key in OpenHiNotes.
+
+The installer is built by the repository's "Desktop app installer" workflow
+when a `desktop-v<version>` tag is pushed (see
+`.github/workflows/desktop-installer.yml`), or by hand as described below.
+
 ## Build
 
 On Windows 10 or 11:
@@ -55,7 +76,8 @@ cargo tauri build
 | Cancel while it transcribes | Click the button again |
 | Copy the last text again | Click it in the small window, or tray menu > Copy a recent dictation (the first line) |
 | Copy an older text | Tray menu > Copy a recent dictation: the last 10, most recent first |
-| Erase what was just typed | The arrow that appears in the small window, or tray menu > Erase the last dictation |
+| Erase what was just typed | The arrow that appears in the small window, tray menu > Erase the last dictation, or its own shortcut once set in Settings |
+| Put back the terms of your vocabulary | Once turned on in Settings: its shortcut, the "A" button of the small window, or tray menu > Correct the last dictation |
 | Send a recording again after a failure | Click "Kept: click to send it again" in the small window, or tray menu > Send the kept recording again |
 | Move the small window | Drag it by its text |
 | Hide the small window | Its `x`. The app stays in the tray; the shortcut keeps working |
@@ -94,6 +116,24 @@ dictation failed.
   with the first shortcut, the tray icon or the button. The small window shows
   "+ Enter" during such a dictation. Mind that the text then leaves as it was
   heard, without a chance to read it first.
+- **Shortcut that erases the last dictation** (optional): the same as the
+  arrow of the small window, from the keyboard. See "Good to know" for what
+  erasing can and cannot do.
+- **Vocabulary**: speech recognition writes the terms it does not know as
+  ordinary words that sound alike. Your OpenHiNotes vocabulary (Settings >
+  Vocabulary on the server) lists those terms, and the server's language
+  model can put them back. **When I ask**: the text is typed as it was heard;
+  the shortcut of this section, the "A" button of the small window or the
+  tray menu then has it checked, and the words that change are replaced where
+  they were typed. That works for two minutes after the dictation, in the
+  window it went into, and not after a dictation that pressed Enter. **In
+  every dictation**: the check happens before the text is typed, which adds
+  the model's answer time to each dictation (usually around a second for a
+  short text); without an answer after 12 seconds the text is typed as heard,
+  the small window says "Not corrected", and you can still ask afterwards.
+  The model only says which words were misheard and for which term: the
+  server makes the replacement, and only with terms of your vocabulary, so a
+  correction can never add text of the model's own.
 - **Text**: typed as keystrokes (default), pasted with Ctrl+V, or only copied.
   Line breaks become spaces, so a dictation never presses Enter for you
   (unless you ask for it with the second shortcut).
@@ -136,6 +176,13 @@ key is not in that file: it is in the Windows Credential Manager, under
   back to the one with the text and try again). An application that rewrites
   what is typed (automatic correction, added spaces before punctuation) can
   leave a character or two, or take one too many.
+- A correction on request changes the text in its window the same way: it
+  erases from the first word that changes to the end, then types the end
+  again, with the same limits as erasing. If the text is no longer in reach
+  (it only reached the clipboard), the corrected text goes to the clipboard.
+  The correction needs an OpenHiNotes server recent enough to have
+  `POST /api/transcriptions/oneshot/correct`, a language model configured on
+  it, and at least one term in your vocabulary.
 - A recording stops by itself after 5 minutes (configurable). The server
   transcribes before it answers, so long recordings mean a long wait.
 - If the server cannot be reached, nothing is lost: the recording is kept in
@@ -156,6 +203,7 @@ shortcut / tray / button
         |
    audio.rs        microphone (WASAPI) -> mono -> 16 kHz WAV in memory
    api.rs          POST /api/transcriptions/oneshot  (Authorization: Bearer ohn_...)
+                   POST /api/transcriptions/oneshot/correct  (vocabulary, if turned on)
    focus.rs        bring back the application that was in front, if needed
    inject.rs       type the text (SendInput), or paste, or copy; Enter if asked
    history.rs      the last texts, in memory, for the tray menu

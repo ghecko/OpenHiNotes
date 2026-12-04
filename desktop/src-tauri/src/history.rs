@@ -35,6 +35,14 @@ impl History {
         self.texts.get(index).map(String::as_str)
     }
 
+    /// Put `text` in place of the most recent dictation (its corrected
+    /// version: the same dictation, not a new one).
+    pub fn replace_latest(&mut self, text: String) {
+        if let Some(latest) = self.texts.front_mut() {
+            *latest = text;
+        }
+    }
+
     pub fn clear(&mut self) {
         self.texts.clear();
     }
@@ -97,6 +105,17 @@ mod tests {
         let mut history = History::default();
         history.push(String::new());
         assert_eq!(history.latest(), None);
+    }
+
+    #[test]
+    fn a_corrected_text_takes_the_place_of_its_dictation() {
+        let mut history = History::default();
+        history.replace_latest("nothing to replace".into());
+        assert_eq!(history.latest(), None);
+        history.push("one".into());
+        history.push("vox up".into());
+        history.replace_latest("VoxHub".into());
+        assert_eq!(history.labels(), ["VoxHub", "one"]);
     }
 
     #[test]

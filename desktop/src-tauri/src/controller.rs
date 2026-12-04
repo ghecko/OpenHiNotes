@@ -15,6 +15,11 @@
 //! The last few texts are kept too (in memory only), to be copied again, and
 //! the last one can be erased from the window it was typed into for a short
 //! while after it arrived.
+//!
+//! The server can check a text against the user's vocabulary (its LLM names
+//! the misheard words, only vocabulary terms take their place): before the
+//! text is typed, or afterwards on request, in which case the words that
+//! change are replaced in the window.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -25,9 +30,9 @@ use serde::Serialize;
 use tauri::async_runtime::{self, JoinHandle};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::api::{ApiClient, ApiError};
+use crate::api::{self, ApiClient, ApiError};
 use crate::audio::Recorder;
-use crate::config::{self, OutputMode, Settings, Trigger};
+use crate::config::{self, Correction, OutputMode, Settings, Trigger, SHORTCUTS};
 use crate::focus::WindowId;
 use crate::history::History;
 use crate::inject::{self, Delivery};
@@ -47,6 +52,9 @@ const RETRY_DELAY: Duration = Duration::from_millis(1500);
 /// was typed or clicked since: the longer ago, the less likely the text is
 /// still what sits right before the caret.
 const ERASE_WINDOW: Duration = Duration::from_secs(120);
+/// How long a dictation waits for its correction before it is typed as it
+/// was heard
+const CORRECT_BEFORE_TYPING: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -82,6 +90,14 @@ pub struct Status {
     /// The last dictation can still be erased from its window: how many
     /// characters that removes
     pub erasable: Option<usize>,
+    /// The wait in progress is for a correction, not for a transcription
+    pub correcting: bool,
+    /// The last dictation can be checked against the vocabulary now
+    pub correctable: bool,
+    /// The text on show was checked: how many words were replaced
+    pub corrected: Option<usize>,
+    /// The text on show was typed as heard because its check failed, and why
+    pub correction_error: Option<String>,
     /// A recording was sent but its text never came back: it can be sent again
     pub can_retry: bool,
 }
@@ -101,9 +117,9 @@ struct Inner {
     config_dir: PathBuf,
     settings: Settings,
     api_key: Option<String>,
-    /// The shortcuts of the settings (main, second) are registered with the
-    /// system
-    hotkeys_active: [bool; 2],
+    /// The shortcuts of the settings (main, second, correct, erase) are
+    /// registered with the system
+    hotkeys_active: [bool; SHORTCUTS],
     /// What started the dictation in progress, or the last one
     trigger: Trigger,
     phase: Phase,
@@ -122,6 +138,12 @@ struct Inner {
     delivery: Option<Delivery>,
     /// Where the last dictation was typed, while it can be erased
     erasable: Option<Erasable>,
+    correcting: bool,
+    /// How the last dictation was delivered, until it has been checked
+    /// against the vocabulary. None once checked, sent with Enter or erased.
+    uncorrected: Option<Delivery>,
+    corrected: Option<usize>,
+    correction_error: Option<String>,
     /// The last recording that was sent and whose text has not come back.
     /// Cleared when a transcription succeeds, replaced when a newer recording
     /// is sent.
@@ -138,12 +160,13 @@ struct Kept {
     trigger: Trigger,
 }
 
-/// What it takes to take a dictation back out of the window it went into.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What it takes to take a dictation back out of the window it went into,
+/// or to change its end there.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Erasable {
     window: WindowId,
-    /// Presses of Backspace that erase it
-    count: usize,
+    /// The text exactly as it was typed, with its space at the end
+    typed: String,
     at: Instant,
 }
 
@@ -151,18 +174,18 @@ impl Erasable {
     fn expired(&self) -> bool {
         self.at.elapsed() >= ERASE_WINDOW
     }
+
+    /// Presses of Backspace that erase it
+    fn count(&self) -> usize {
+        inject::erase_count(&self.typed)
+    }
 }
 
-/// How many presses of Backspace take a delivered text back out, or None
-/// when it cannot be taken back: it only reached the clipboard, or Enter
-/// followed it (the message is sent, the command has run).
-fn erase_count(delivery: Delivery, enter: bool, typed: &str) -> Option<usize> {
-    match delivery {
-        Delivery::Typed | Delivery::Pasted if !enter => {
-            Some(inject::erase_count(typed)).filter(|&count| count > 0)
-        }
-        _ => None,
-    }
+/// Whether a delivered text can be taken back out of its window. Not when it
+/// only reached the clipboard, and not when Enter followed it (the message
+/// is sent, the command has run).
+fn can_be_erased(delivery: Delivery, enter: bool, typed: &str) -> bool {
+    matches!(delivery, Delivery::Typed | Delivery::Pasted) && !enter && !typed.is_empty()
 }
 
 impl Inner {
@@ -190,23 +213,50 @@ impl Inner {
             delivery: self.delivery,
             erasable: self
                 .erasable
+                .as_ref()
                 .filter(|erasable| self.phase == Phase::Idle && !erasable.expired())
-                .map(|erasable| erasable.count),
+                .map(Erasable::count),
+            correcting: self.correcting,
+            correctable: self.correctable(),
+            corrected: self.corrected,
+            correction_error: self.correction_error.clone(),
             can_retry: self.pending.is_some(),
         }
+    }
+
+    /// The last dictation can be checked against the vocabulary now: its
+    /// text is still where it was put (in its window, within the time it
+    /// can be changed there, or in the clipboard) and was not checked yet.
+    fn correctable(&self) -> bool {
+        self.settings.correction != Correction::Off
+            && self.phase == Phase::Idle
+            && !self.settings.server_url.is_empty()
+            && self.api_key.is_some()
+            && self.history.latest().is_some()
+            && match self.uncorrected {
+                Some(Delivery::Clipboard) => true,
+                Some(_) => self.erasable.as_ref().is_some_and(|e| !e.expired()),
+                None => false,
+            }
     }
 
     fn note(&mut self, message: impl Into<String>, is_error: bool) {
         self.message = Some(message.into());
         self.is_error = is_error;
-        self.delivery = None;
-        self.results += 1;
+        self.forget_result();
     }
 
     fn clear_note(&mut self) {
         self.message = None;
         self.is_error = false;
+        self.forget_result();
+    }
+
+    /// What was on show about the last text makes way for something new.
+    fn forget_result(&mut self) {
         self.delivery = None;
+        self.corrected = None;
+        self.correction_error = None;
         self.results += 1;
     }
 }
@@ -223,7 +273,7 @@ impl Controller {
                 config_dir,
                 settings,
                 api_key: config::load_api_key(),
-                hotkeys_active: [false; 2],
+                hotkeys_active: [false; SHORTCUTS],
                 trigger: Trigger::Main,
                 phase: Phase::Idle,
                 recorder: None,
@@ -236,6 +286,10 @@ impl Controller {
                 history: History::default(),
                 delivery: None,
                 erasable: None,
+                correcting: false,
+                uncorrected: None,
+                corrected: None,
+                correction_error: None,
                 pending: None,
                 last_press: None,
             }),
@@ -267,15 +321,18 @@ impl Controller {
 
     /// Forget the texts of the last dictations.
     pub fn forget_recent(&self) {
-        self.inner.lock().unwrap().history.clear();
+        let mut inner = self.inner.lock().unwrap();
+        inner.history.clear();
+        inner.uncorrected = None;
     }
 
-    /// Whether the main and the second shortcut are registered with the system.
-    pub fn hotkeys_active(&self) -> [bool; 2] {
+    /// Whether the shortcuts (main, second, correct, erase) are registered
+    /// with the system.
+    pub fn hotkeys_active(&self) -> [bool; SHORTCUTS] {
         self.inner.lock().unwrap().hotkeys_active
     }
 
-    pub fn set_hotkeys_active(&self, active: [bool; 2]) {
+    pub fn set_hotkeys_active(&self, active: [bool; SHORTCUTS]) {
         self.inner.lock().unwrap().hotkeys_active = active;
     }
 
@@ -462,6 +519,7 @@ pub fn stop(app: &AppHandle) {
             return;
         };
         inner.phase = Phase::Transcribing;
+        inner.correcting = false;
         inner.generation += 1;
         (
             recorder,
@@ -503,6 +561,7 @@ pub fn retry(app: &AppHandle) {
         };
         inner.trigger = kept.trigger;
         inner.phase = Phase::Transcribing;
+        inner.correcting = false;
         inner.generation += 1;
         inner.clear_note();
         (
@@ -543,7 +602,24 @@ enum Outcome {
         delivery: Delivery,
         /// Set when the text can be erased from its window again
         erasable: Option<Erasable>,
+        /// Enter was asked for with this dictation
+        enter: bool,
+        /// Checked against the vocabulary before it was typed: how many
+        /// words were replaced
+        corrected: Option<usize>,
+        /// That check failed, and why: the text was typed as heard
+        correction_error: Option<String>,
     },
+    /// The last text was checked on request, and words of it were replaced:
+    /// in its window, or in the clipboard when it is no longer in a window
+    Corrected {
+        text: String,
+        delivery: Delivery,
+        erasable: Option<Erasable>,
+        count: usize,
+    },
+    /// The last text was checked on request and nothing in it had to change
+    Checked(String),
     /// The server answered: there was nothing to transcribe
     Empty,
     /// Nothing was sent, and why ("Too short")
@@ -615,11 +691,43 @@ async fn send(
         }
     };
 
-    // No space to separate this text from the next one when Enter ends it
-    let text = inject::normalize(&transcript.text, settings.trailing_space && !enter);
-    if text.is_empty() {
+    let mut plain = inject::normalize(&transcript.text, false);
+    if plain.is_empty() {
         return Outcome::Empty;
     }
+
+    let mut corrected = None;
+    let mut correction_error = None;
+    if settings.correction == Correction::Always {
+        {
+            let state = controller(app);
+            let mut inner = state.inner.lock().unwrap();
+            // Cancelled while the server was transcribing
+            if inner.generation != generation {
+                return Outcome::Skipped(String::new());
+            }
+            inner.correcting = true;
+        }
+        publish(app);
+        match client.correct(&plain, CORRECT_BEFORE_TYPING).await {
+            Ok(checked) => {
+                let text = inject::normalize(&checked.text, false);
+                corrected = Some(checked.replacements.len());
+                if !checked.replacements.is_empty() && !text.is_empty() {
+                    plain = text;
+                }
+            }
+            // The dictation is worth more than its correction: it is typed
+            // as it was heard, and can be checked again on request
+            Err(error) => correction_error = Some(error.to_string()),
+        }
+    }
+    // No space to separate this text from the next one when Enter ends it
+    let text = if settings.trailing_space && !enter {
+        format!("{plain} ")
+    } else {
+        plain
+    };
 
     // Cancelled while the server was working: do not type anything
     if controller(app).inner.lock().unwrap().generation != generation {
@@ -644,16 +752,18 @@ async fn send(
 
     match delivered {
         Ok(Ok((delivery, window))) => Outcome::Text {
-            erasable: window.and_then(|window| {
-                // Counted on the text as typed, with its space at the end
-                erase_count(delivery, enter, &text).map(|count| Erasable {
+            erasable: window
+                .filter(|_| can_be_erased(delivery, enter, &text))
+                .map(|window| Erasable {
                     window,
-                    count,
+                    typed: text.clone(),
                     at: Instant::now(),
-                })
-            }),
+                }),
             text: text.trim_end().to_string(),
             delivery,
+            enter,
+            corrected,
+            correction_error,
         },
         Ok(Err(message)) => Outcome::Failed(message),
         Err(error) => Outcome::Failed(format!("Could not type the text: {error}")),
@@ -669,11 +779,15 @@ fn finish(app: &AppHandle, generation: u64, outcome: Outcome) {
         }
         inner.phase = Phase::Idle;
         inner.task = None;
+        inner.correcting = false;
         match outcome {
             Outcome::Text {
                 text,
                 delivery,
                 erasable,
+                enter,
+                corrected,
+                correction_error,
             } => {
                 inner.history.push(text);
                 inner.clear_note();
@@ -681,7 +795,30 @@ fn finish(app: &AppHandle, generation: u64, outcome: Outcome) {
                 // Only ever the last dictation: an older one is no longer
                 // what sits before the caret
                 inner.erasable = erasable;
+                // Sent with Enter, the text is out of reach; checked, there
+                // is nothing more to ask
+                let sent = enter && delivery != Delivery::Clipboard;
+                inner.uncorrected = (!sent && corrected.is_none()).then_some(delivery);
+                inner.corrected = corrected;
+                inner.correction_error = correction_error;
                 inner.pending = None;
+            }
+            Outcome::Corrected {
+                text,
+                delivery,
+                erasable,
+                count,
+            } => {
+                inner.history.replace_latest(text);
+                inner.clear_note();
+                inner.delivery = Some(delivery);
+                inner.erasable = erasable;
+                inner.uncorrected = None;
+                inner.corrected = Some(count);
+            }
+            Outcome::Checked(message) => {
+                inner.uncorrected = None;
+                inner.note(message, false);
             }
             Outcome::Empty => {
                 inner.pending = None;
@@ -706,7 +843,7 @@ fn withdraw_erase_later(app: &AppHandle) {
         let due = {
             let state = controller(&app);
             let mut inner = state.inner.lock().unwrap();
-            let expired = inner.erasable.is_some_and(|erasable| erasable.expired());
+            let expired = inner.erasable.as_ref().is_some_and(Erasable::expired);
             if expired {
                 inner.erasable = None;
             }
@@ -746,11 +883,12 @@ pub fn erase_last(app: &AppHandle) {
 
     let app = app.clone();
     async_runtime::spawn(async move {
+        let (window, count) = (erasable.window, erasable.count());
         let erased = async_runtime::spawn_blocking(move || {
-            if !focus::bring_back(erasable.window) {
+            if !focus::bring_back(window) {
                 return Ok(false);
             }
-            inject::erase(erasable.count).map(|()| true)
+            inject::erase(count).map(|()| true)
         })
         .await;
         {
@@ -761,7 +899,10 @@ pub fn erase_last(app: &AppHandle) {
                 return;
             }
             let message = match erased {
-                Ok(Ok(true)) => "Erased".to_string(),
+                Ok(Ok(true)) => {
+                    inner.uncorrected = None;
+                    "Erased".to_string()
+                }
                 Ok(Ok(false)) => {
                     // No key was pressed: it can be tried again from the
                     // right window
@@ -775,6 +916,146 @@ pub fn erase_last(app: &AppHandle) {
         }
         publish(&app);
     });
+}
+
+/// Have the server check the last dictation against the user's vocabulary,
+/// and put the terms it finds in place of the misheard words: in the window
+/// the text was typed into, or in the clipboard if that is where the text is.
+pub fn correct_last(app: &AppHandle) {
+    let job = {
+        let state = controller(app);
+        let mut inner = state.inner.lock().unwrap();
+        if !inner.correctable() {
+            return;
+        }
+        let Some(text) = inner.history.latest().map(str::to_string) else {
+            return;
+        };
+        // A wait like the one for a transcription: same spinner, and the
+        // same press cancels it
+        inner.phase = Phase::Transcribing;
+        inner.correcting = true;
+        inner.generation += 1;
+        inner.clear_note();
+        (
+            text,
+            inner.generation,
+            inner.settings.clone(),
+            inner.api_key.clone().unwrap_or_default(),
+        )
+    };
+    publish(app);
+
+    let (text, generation, settings, key) = job;
+    let task_app = app.clone();
+    run(app, generation, async move {
+        correct_and_replace(&task_app, generation, text, &settings, &key).await
+    });
+}
+
+async fn correct_and_replace(
+    app: &AppHandle,
+    generation: u64,
+    text: String,
+    settings: &Settings,
+    key: &str,
+) -> Outcome {
+    let not_corrected = |reason: String| Outcome::Skipped(format!("Not corrected: {reason}"));
+    let client = match ApiClient::new(&settings.server_url, key) {
+        Ok(client) => client,
+        Err(error) => return not_corrected(error.to_string()),
+    };
+    let checked = match client.correct(&text, api::CORRECT_TIMEOUT).await {
+        Ok(checked) => checked,
+        Err(error) => return not_corrected(error.to_string()),
+    };
+    let corrected = inject::normalize(&checked.text, false);
+    if checked.replacements.is_empty() || corrected.is_empty() || corrected == text {
+        return Outcome::Checked(match checked.reason.as_deref() {
+            Some("no_vocabulary") => "Nothing to correct: your vocabulary is empty".into(),
+            _ => "Nothing to correct".into(),
+        });
+    }
+    let count = checked.replacements.len();
+
+    // Where the text is now, unless the wait was cancelled meanwhile. Its
+    // record is taken out for as long as keys may be pressed: should this be
+    // cancelled half way, nothing may count on the old text still being there.
+    let target = {
+        let state = controller(app);
+        let mut inner = state.inner.lock().unwrap();
+        if inner.generation != generation {
+            return Outcome::Skipped(String::new());
+        }
+        inner.erasable.take().filter(|typed| !typed.expired())
+    };
+    let Some(target) = target else {
+        // In the clipboard already, or too long in its window to be changed
+        // there: the corrected text takes its place in the clipboard
+        return match inject::deliver(&corrected, OutputMode::Clipboard, false) {
+            Ok(delivery) => Outcome::Corrected {
+                text: corrected,
+                delivery,
+                erasable: None,
+                count,
+            },
+            Err(reason) => not_corrected(reason),
+        };
+    };
+
+    // The text as it must sit in the window: with the space that followed it
+    let typed = if target.typed.ends_with(' ') {
+        format!("{corrected} ")
+    } else {
+        corrected.clone()
+    };
+    let (erase, tail) = inject::retype(&target.typed, &typed);
+    let (window, tail, mode) = (target.window, tail.to_string(), settings.output);
+    let replaced = async_runtime::spawn_blocking(move || {
+        if !focus::bring_back(window) {
+            return Ok(None);
+        }
+        inject::replace_tail(erase, &tail, mode).map(Some)
+    })
+    .await;
+
+    match replaced {
+        Ok(Ok(Some(delivery))) => Outcome::Corrected {
+            text: corrected,
+            delivery,
+            // If its end only reached the clipboard, the text in the window
+            // is no longer one that can be counted on
+            erasable: (delivery != Delivery::Clipboard).then(|| Erasable {
+                window,
+                typed,
+                at: Instant::now(),
+            }),
+            count,
+        },
+        Ok(Ok(None)) => {
+            // No key was pressed: it can be asked again from the right window
+            let state = controller(app);
+            let mut inner = state.inner.lock().unwrap();
+            if inner.generation == generation {
+                inner.erasable = Some(target);
+            }
+            not_corrected("another window is in front".into())
+        }
+        failed => {
+            // Keys may have been pressed: what is in the window is no longer
+            // the text that was typed
+            let state = controller(app);
+            let mut inner = state.inner.lock().unwrap();
+            if inner.generation == generation {
+                inner.uncorrected = None;
+            }
+            not_corrected(match failed {
+                Ok(Err(reason)) => reason,
+                Err(error) => error.to_string(),
+                Ok(Ok(_)) => unreachable!("handled above"),
+            })
+        }
+    }
 }
 
 /// End the current recording with an error instead of a transcription.
@@ -809,6 +1090,7 @@ pub fn cancel(app: &AppHandle) {
             task.abort(); // also drops the HTTP request
         }
         inner.phase = Phase::Idle;
+        inner.correcting = false;
         inner.note("Cancelled", false);
     }
     publish(app);
@@ -820,23 +1102,23 @@ mod tests {
 
     #[test]
     fn typed_and_pasted_text_can_be_erased() {
-        assert_eq!(erase_count(Delivery::Typed, false, "Bonjour. "), Some(9));
-        assert_eq!(erase_count(Delivery::Pasted, false, "ça va"), Some(5));
+        assert!(can_be_erased(Delivery::Typed, false, "Bonjour. "));
+        assert!(can_be_erased(Delivery::Pasted, false, "ça va"));
     }
 
     #[test]
     fn text_left_in_the_clipboard_is_not_in_any_window() {
-        assert_eq!(erase_count(Delivery::Clipboard, false, "Bonjour"), None);
+        assert!(!can_be_erased(Delivery::Clipboard, false, "Bonjour"));
     }
 
     #[test]
     fn text_followed_by_enter_is_gone() {
-        assert_eq!(erase_count(Delivery::Typed, true, "ls -la"), None);
-        assert_eq!(erase_count(Delivery::Pasted, true, "ls -la"), None);
+        assert!(!can_be_erased(Delivery::Typed, true, "ls -la"));
+        assert!(!can_be_erased(Delivery::Pasted, true, "ls -la"));
     }
 
     #[test]
     fn nothing_typed_is_nothing_to_erase() {
-        assert_eq!(erase_count(Delivery::Typed, false, ""), None);
+        assert!(!can_be_erased(Delivery::Typed, false, ""));
     }
 }

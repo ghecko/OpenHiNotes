@@ -57,6 +57,12 @@ pub fn erase_last_text(app: AppHandle) {
     controller::erase_last(&app);
 }
 
+/// Have the last dictation checked against the user's vocabulary.
+#[tauri::command]
+pub fn correct_last_text(app: AppHandle) {
+    controller::correct_last(&app);
+}
+
 #[tauri::command]
 pub fn open_settings(app: AppHandle) {
     tray::open_settings(&app);
@@ -105,18 +111,23 @@ pub struct SettingsView {
     /// application owns it)
     hotkey_active: bool,
     second_hotkey_active: bool,
+    correct_hotkey_active: bool,
+    erase_hotkey_active: bool,
     autostart: bool,
     version: &'static str,
 }
 
 fn settings_view(app: &AppHandle) -> SettingsView {
     let controller = app.state::<Controller>();
-    let [hotkey_active, second_hotkey_active] = controller.hotkeys_active();
+    let [hotkey_active, second_hotkey_active, correct_hotkey_active, erase_hotkey_active] =
+        controller.hotkeys_active();
     SettingsView {
         settings: controller.settings(),
         key_hint: controller.api_key().as_deref().map(config::key_hint),
         hotkey_active,
         second_hotkey_active,
+        correct_hotkey_active,
+        erase_hotkey_active,
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         version: env!("CARGO_PKG_VERSION"),
     }

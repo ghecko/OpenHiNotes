@@ -94,6 +94,22 @@ pub enum Trigger {
 /// `second_language` when the second shortcut uses the language of the first
 pub const SAME_LANGUAGE: &str = "same";
 
+/// How many global shortcuts the settings hold: the main one, the second
+/// one, the one that corrects and the one that erases, in that order.
+pub const SHORTCUTS: usize = 4;
+
+/// Whether the server's LLM restores the user's vocabulary in a dictation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Correction {
+    #[default]
+    Off,
+    /// After the text is there, when asked for: a shortcut, the button, the menu
+    Ask,
+    /// Every dictation, before its text is typed
+    Always,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -115,6 +131,11 @@ pub struct Settings {
     /// Press Enter after the text of a dictation started with the second
     /// shortcut (sends the message in a chat, runs the line in a terminal)
     pub second_send: bool,
+    pub correction: Correction,
+    /// Global shortcut that corrects the last dictation. Empty = none.
+    pub correct_hotkey: String,
+    /// Global shortcut that erases the last dictation. Empty = none.
+    pub erase_hotkey: String,
     pub output: OutputMode,
     pub tray_click: TrayClick,
     /// Show the small window when the app starts. Off = only the tray icon,
@@ -143,6 +164,9 @@ impl Default for Settings {
             second_hotkey: String::new(),
             second_language: SAME_LANGUAGE.into(),
             second_send: false,
+            correction: Correction::Off,
+            correct_hotkey: String::new(),
+            erase_hotkey: String::new(),
             output: OutputMode::Type,
             tray_click: TrayClick::Widget,
             show_at_startup: true,
@@ -170,6 +194,8 @@ impl Settings {
         }
         self.hotkey = self.hotkey.trim().to_string();
         self.second_hotkey = self.second_hotkey.trim().to_string();
+        self.correct_hotkey = self.correct_hotkey.trim().to_string();
+        self.erase_hotkey = self.erase_hotkey.trim().to_string();
         self.second_language = self.second_language.trim().to_lowercase();
         if self.second_language == "auto" {
             self.second_language.clear();
