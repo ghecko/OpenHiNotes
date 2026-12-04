@@ -52,11 +52,31 @@ sooner. `timings` gives the seconds spent on the request in total and, when
 VoxHub reports them, in each of its stages (`queue` is the wait behind
 another transcription).
 
+A dictated text can then be checked against your vocabulary (Settings >
+Vocabulary) by the LLM the server is configured with:
+
+```bash
+curl -H "Authorization: Bearer ohn_..." -H "Content-Type: application/json" \
+     -d '{"text": "Je relance vox up."}' \
+     https://your-host/api/transcriptions/oneshot/correct
+```
+
+It answers with `text` (the same text, with the misheard words replaced by
+your terms), `changed`, `replacements` (each `from` and `to`), and `reason`,
+which is `no_vocabulary` when you have no general vocabulary term (the LLM is
+then not called). The LLM only says which words were misheard and for which
+term: the server makes the replacement, and only with terms of your
+vocabulary, so the answer never holds text written by the model. Nothing is
+stored and the text is not logged. `502` means the LLM could not be reached,
+took more than 30 seconds or did not answer in the expected form: keep your
+text as it is.
+
 ## What a key can and cannot do
 
 | Route | With a key |
 |---|---|
 | `POST /api/transcriptions/oneshot` | Accepted (scope `transcribe`) |
+| `POST /api/transcriptions/oneshot/correct` | Accepted (scope `transcribe`) |
 | `GET /api/api-keys/current` | Accepted (any valid key) |
 | Everything else | `403 API keys are not accepted on this endpoint` |
 

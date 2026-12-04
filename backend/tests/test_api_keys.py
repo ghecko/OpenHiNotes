@@ -133,7 +133,7 @@ def env(tmp_path, monkeypatch):
                            data={"diarize": "false", **form})
 
     yield type("Env", (), {
-        "client": client, "users": users, "seen": seen, "monkeypatch": monkeypatch,
+        "client": client, "users": users, "seen": seen, "monkeypatch": monkeypatch, "maker": maker,
         "session": staticmethod(session), "bearer": staticmethod(bearer), "switch": staticmethod(switch),
         "new_key": staticmethod(new_key), "row": staticmethod(row), "patch_row": staticmethod(patch_row),
         "set_user": staticmethod(set_user), "dictate": staticmethod(dictate),
@@ -272,6 +272,7 @@ def test_only_the_listed_routes_accept_an_api_key():
     assert checked > 100
     assert accepting == {
         ("POST", "/api/transcriptions/oneshot"),
+        ("POST", "/api/transcriptions/oneshot/correct"),
         ("GET", "/api/api-keys/current"),
     }
 
