@@ -19,6 +19,7 @@ const fields = {
   showAtStartup: $('show-at-startup'),
   pointerBadge: $('pointer-badge'),
   pointerBadgePosition: $('pointer-badge-position'),
+  pointerBadgeSize: $('pointer-badge-size'),
   autostart: $('autostart'),
 };
 
@@ -75,6 +76,7 @@ function show(view) {
   fields.showAtStartup.checked = s.show_at_startup;
   fields.pointerBadge.checked = s.pointer_badge;
   fields.pointerBadgePosition.value = s.pointer_badge_position;
+  fields.pointerBadgeSize.value = s.pointer_badge_size;
   fields.autostart.checked = view.autostart;
 
   hasSavedKey = Boolean(view.key_hint);
@@ -100,7 +102,8 @@ function collect() {
       trailing_space: fields.trailingSpace.checked,
       show_at_startup: fields.showAtStartup.checked,
       pointer_badge: fields.pointerBadge.checked,
-      pointer_badge_position: fields.pointerBadgePosition.value || 'above',
+      pointer_badge_position: fields.pointerBadgePosition.value || 'corner',
+      pointer_badge_size: fields.pointerBadgeSize.value || 'medium',
     },
     api_key: fields.apiKey.value,
     autostart: fields.autostart.checked,
@@ -244,6 +247,19 @@ form.addEventListener('submit', async (event) => {
     $('save').disabled = false;
   }
 });
+
+// The mark shows against the pointer as soon as one of its settings changes,
+// so a size or a position is judged on the spot, saved or not.
+function previewBadge() {
+  invoke('preview_badge', {
+    enabled: fields.pointerBadge.checked,
+    position: fields.pointerBadgePosition.value || 'corner',
+    size: fields.pointerBadgeSize.value || 'medium',
+  });
+}
+for (const field of [fields.pointerBadge, fields.pointerBadgePosition, fields.pointerBadgeSize]) {
+  field.addEventListener('change', previewBadge);
+}
 
 $('close').addEventListener('click', () => invoke('close_settings'));
 fields.microphone.addEventListener('focus', loadMicrophones);

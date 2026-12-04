@@ -116,14 +116,21 @@
         </fieldset>
         <label class="choice"><input type="checkbox" id="show-at-startup" /> Show the small window when the app starts</label>
         <p class="hint">Off: only the tray icon, until you click it.</p>
-        <label class="choice"><input type="checkbox" id="pointer-badge" /> Show a mark next to the mouse pointer during a dictation</label>
-        <p class="hint">Red while recording, spinning while the text is on its way. It follows the pointer and lets clicks through.</p>
+        <label class="choice"><input type="checkbox" id="pointer-badge" /> Show a mark against the mouse pointer during a dictation</label>
+        <p class="hint">Red and moving with your voice while recording, spinning while the text is on its way. It follows the pointer and lets clicks through.</p>
         <label for="pointer-badge-position">Where the mark sits</label>
         <select id="pointer-badge-position">
-          <option value="above">Just above the pointer's tip</option>
-          <option value="right">To the right of the tip</option>
-          <option value="below">Below the pointer, to the right</option>
+          <option value="corner">Against the arrow, lower right</option>
+          <option value="under">Under the arrow</option>
+          <option value="top">Just above the tip</option>
         </select>
+        <label for="pointer-badge-size">Size of the mark</label>
+        <select id="pointer-badge-size">
+          <option value="small">Small</option>
+          <option value="medium">Medium</option>
+          <option value="large">Large</option>
+        </select>
+        <p class="hint">Change one of these and the mark shows against the pointer for a few seconds, before you save.</p>
         <label class="choice"><input type="checkbox" id="autostart" /> Start with Windows</label>
       </section>
 

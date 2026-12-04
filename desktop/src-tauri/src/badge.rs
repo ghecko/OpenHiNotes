@@ -1,4 +1,4 @@
-//! A small mark next to the mouse pointer while a dictation is recorded or
+//! A small mark against the mouse pointer while a dictation is recorded or
 //! transcribed, so the state shows where the eyes already are.
 //!
 //! It is a window of its own: transparent, above the others, never focused
@@ -9,37 +9,39 @@
 //! pointer while there is something to show, off the screens the rest of the
 //! time. Showing and hiding it for each dictation could take the keyboard
 //! focus away from the application being dictated into.
+//!
+//! The Settings window can show the mark for a moment with the values being
+//! chosen there (`preview`), so that a position or a size is judged on the
+//! spot instead of during the next dictation.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager, Monitor, PhysicalPosition, WebviewWindow};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, WebviewWindow};
 
-use crate::config::BadgePosition;
+use crate::config::{BadgePosition, BadgeSize};
 use crate::controller::{Phase, Status};
 
 pub const BADGE: &str = "badge";
 
 // Lengths are in logical pixels; `place` scales them to the screen.
 
-/// Diameter of the disc, as drawn by badge.css
-const DISC: f64 = 24.0;
 /// Where the disc starts inside the window, from its top-left corner
 /// (badge.css). The size of the window itself is never used: Windows makes
 /// it wider than asked.
 const INSET: f64 = 4.0;
-/// Room for the arrow when the disc has to go below the tip instead of above
-const ARROW: f64 = 12.0;
+/// The arrow of the standard pointer, measured from its tip: the end of its
+/// tail, where a disc can nestle against its lower right...
+const TAIL: (f64, f64) = (8.0, 14.0);
+/// ... how far down it reaches, and where its middle is
+const ARROW_HEIGHT: f64 = 19.0;
+const ARROW_MIDDLE: f64 = 5.0;
+/// Clear space between the disc and the tip or the bottom of the arrow
+const GAP: f64 = 2.0;
 
-/// Centre of the disc, relative to the tip of the pointer.
-fn offset(position: BadgePosition) -> (f64, f64) {
-    match position {
-        BadgePosition::Above => (0.0, -20.0),
-        BadgePosition::Right => (26.0, 0.0),
-        BadgePosition::Below => (24.0, 28.0),
-    }
-}
 /// Where the window waits while there is nothing to show
 const PARKED: (i32, i32) = (-20_000, -20_000);
 const TICK: Duration = Duration::from_millis(16);
@@ -48,12 +50,39 @@ const TICK: Duration = Duration::from_millis(16);
 const REFRESH_TICKS: u32 = 30;
 /// How long a failure stays next to the pointer
 const ERROR_HOLD: Duration = Duration::from_secs(3);
+/// How long the mark stays after a change in the Settings window
+const PREVIEW_HOLD: Duration = Duration::from_secs(4);
 
-/// Counts the calls to `update`: tells a delayed stop whether anything
-/// happened since it was scheduled, and names each following loop.
+/// Where the mark sits and how large it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    pub position: BadgePosition,
+    pub size: BadgeSize,
+}
+
+/// What badge.js needs to draw the mark.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Drawing {
+    /// Diameter of the disc, in CSS pixels
+    size: f64,
+    /// Shown from the Settings window, with no dictation behind it
+    preview: bool,
+}
+
+/// Counts the calls to `update` and `preview`: tells a delayed stop whether
+/// anything happened since it was scheduled, and names each following loop.
 static STAMP: AtomicU64 = AtomicU64::new(0);
 /// 0 while the window is parked, otherwise the name of the loop moving it
 static SESSION: AtomicU64 = AtomicU64::new(0);
+/// The look in effect: the user's settings, or the values being tried in the
+/// Settings window. Read by the loop at every step, so a change shows at once.
+static LOOK: Mutex<(Look, bool)> = Mutex::new((
+    Look {
+        position: BadgePosition::Corner,
+        size: BadgeSize::Medium,
+    },
+    false,
+));
 
 fn window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(BADGE)
@@ -74,19 +103,47 @@ fn park(window: &WebviewWindow) {
     let _ = window.set_position(PhysicalPosition::new(PARKED.0, PARKED.1));
 }
 
+/// What the page should draw right now.
+pub fn drawing() -> Drawing {
+    let (look, preview) = *LOOK.lock().unwrap();
+    Drawing {
+        size: look.size.diameter(),
+        preview,
+    }
+}
+
+/// Put a look in effect and tell the page, if anything changed.
+fn set_look(app: &AppHandle, look: Look, preview: bool) {
+    {
+        let mut current = LOOK.lock().unwrap();
+        if *current == (look, preview) {
+            return;
+        }
+        *current = (look, preview);
+    }
+    let _ = app.emit_to(BADGE, "badge-look", drawing());
+}
+
+/// Start following the pointer, unless a loop already does.
+fn start_following(app: &AppHandle, stamp: u64) {
+    let started = SESSION
+        .compare_exchange(0, stamp, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok();
+    if started {
+        let app = app.clone();
+        thread::spawn(move || follow(&app, stamp));
+    }
+}
+
 /// Follow the state of the dictation. Called on every status change;
-/// `enabled` and `position` are the user's settings.
-pub fn update(app: &AppHandle, status: &Status, enabled: bool, position: BadgePosition) {
+/// `enabled` and `look` are the user's settings.
+pub fn update(app: &AppHandle, status: &Status, enabled: bool, look: Look) {
     let stamp = STAMP.fetch_add(1, Ordering::SeqCst) + 1;
+    // Also ends a preview: the saved settings are back in effect
+    set_look(app, look, false);
 
     if enabled && status.phase != Phase::Idle {
-        let started = SESSION
-            .compare_exchange(0, stamp, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok();
-        if started {
-            let app = app.clone();
-            thread::spawn(move || follow(&app, stamp, position));
-        }
+        start_following(app, stamp);
         return;
     }
 
@@ -107,9 +164,34 @@ pub fn update(app: &AppHandle, status: &Status, enabled: bool, position: BadgePo
     }
 }
 
+/// Show the mark next to the pointer for a moment, as it would look with
+/// `look`: the Settings window calls this when one of its values changes.
+/// `visible` false (the mark is being turned off there) ends it at once.
+/// Not for use during a dictation, which owns the mark.
+pub fn preview(app: &AppHandle, visible: bool, look: Look) {
+    let stamp = STAMP.fetch_add(1, Ordering::SeqCst) + 1;
+    if !visible {
+        set_look(app, look, false);
+        SESSION.store(0, Ordering::SeqCst);
+        return;
+    }
+    set_look(app, look, true);
+    start_following(app, stamp);
+
+    let app = app.clone();
+    thread::spawn(move || {
+        thread::sleep(PREVIEW_HOLD);
+        // Unless another change, or a dictation, came in the meantime
+        if STAMP.load(Ordering::SeqCst) == stamp {
+            set_look(&app, look, false);
+            SESSION.store(0, Ordering::SeqCst);
+        }
+    });
+}
+
 /// Keep the window next to the pointer until this session is over.
 #[allow(clippy::manual_is_multiple_of)] // keeps older toolchains building
-fn follow(app: &AppHandle, session: u64, position: BadgePosition) {
+fn follow(app: &AppHandle, session: u64) {
     let Some(window) = window(app) else {
         let _ = SESSION.compare_exchange(session, 0, Ordering::SeqCst, Ordering::SeqCst);
         return;
@@ -125,7 +207,8 @@ fn follow(app: &AppHandle, session: u64, position: BadgePosition) {
     let mut ticks: u32 = 0;
     while SESSION.load(Ordering::SeqCst) == session {
         if let Ok(pointer) = app.cursor_position() {
-            let target = place(pointer.x, pointer.y, position, &screens);
+            let look = LOOK.lock().unwrap().0;
+            let target = place(pointer.x, pointer.y, look, &screens);
             if last != Some(target) || ticks % REFRESH_TICKS == 0 {
                 let _ = window.set_position(PhysicalPosition::new(target.0, target.1));
                 last = Some(target);
@@ -172,15 +255,25 @@ impl Screen {
     }
 }
 
+/// Centre of a disc of this radius, relative to the tip of the pointer.
+fn offset(position: BadgePosition, radius: f64) -> (f64, f64) {
+    match position {
+        BadgePosition::Corner => (TAIL.0 + radius, TAIL.1 + radius),
+        BadgePosition::Under => (ARROW_MIDDLE, ARROW_HEIGHT + GAP + radius),
+        BadgePosition::Top => (0.0, -(GAP + radius)),
+    }
+}
+
 /// Top-left corner of the window for a pointer whose tip is at (x, y), in
-/// physical pixels, so that the disc sits at `position`. Where the disc
-/// would leave the screen the pointer is on, it goes to the opposite side of
+/// physical pixels, so that the disc sits where `look` says. Where the disc
+/// would leave the screen the pointer is on, it goes to the other side of
 /// the tip, and it is never cut by an edge.
-fn place(x: f64, y: f64, position: BadgePosition, screens: &[Screen]) -> (i32, i32) {
+fn place(x: f64, y: f64, look: Look, screens: &[Screen]) -> (i32, i32) {
     let screen = screens.iter().find(|s| s.contains(x, y));
     let scale = screen.map_or(1.0, |s| s.scale);
-    let radius = DISC / 2.0 * scale;
-    let (dx, dy) = offset(position);
+    let logical_radius = look.size.diameter() / 2.0;
+    let radius = logical_radius * scale;
+    let (dx, dy) = offset(look.position, logical_radius);
     let (dx, dy) = (dx * scale, dy * scale);
 
     let (mut cx, mut cy) = (x + dx, y + dy);
@@ -188,13 +281,15 @@ fn place(x: f64, y: f64, position: BadgePosition, screens: &[Screen]) -> (i32, i
         let (left, right) = (s.x as f64, (s.x + s.width) as f64);
         let (top, bottom) = (s.y as f64, (s.y + s.height) as f64);
         if cx - radius < left || cx + radius > right {
+            // Left of the tip there is no arrow to stay clear of
             cx = x - dx;
         }
-        if cy - radius < top {
-            // From above the tip to below it: past the arrow, not on it
-            cy = y - dy + ARROW * scale;
-        } else if cy + radius > bottom {
-            cy = y - dy;
+        if cy + radius > bottom {
+            // From under the tip to just above it
+            cy = y - (GAP + logical_radius) * scale;
+        } else if cy - radius < top {
+            // From above the tip to under the whole arrow
+            cy = y + (ARROW_HEIGHT + GAP + logical_radius) * scale;
         }
         cx = cx.clamp(left + radius, (right - radius).max(left + radius));
         cy = cy.clamp(top + radius, (bottom - radius).max(top + radius));
@@ -206,7 +301,8 @@ fn place(x: f64, y: f64, position: BadgePosition, screens: &[Screen]) -> (i32, i
 #[cfg(test)]
 mod tests {
     use super::*;
-    use BadgePosition::{Above, Below, Right};
+    use BadgePosition::{Corner, Top, Under};
+    use BadgeSize::{Large, Medium, Small};
 
     const FULL_HD: Screen = Screen {
         x: 0,
@@ -224,71 +320,94 @@ mod tests {
         scale: 1.5,
     };
 
-    /// Centre of the disc for a window placed at `corner`, at 100 %.
-    fn centre(corner: (i32, i32)) -> (i32, i32) {
-        (corner.0 + 16, corner.1 + 16)
+    fn look(position: BadgePosition, size: BadgeSize) -> Look {
+        Look { position, size }
+    }
+
+    /// Centre of the disc for a pointer at (x, y) on a screen at 100 %.
+    fn centre(x: f64, y: f64, position: BadgePosition, size: BadgeSize) -> (i32, i32) {
+        let corner = place(x, y, look(position, size), &[FULL_HD]);
+        let radius = (size.diameter() / 2.0) as i32;
+        (corner.0 + 4 + radius, corner.1 + 4 + radius)
     }
 
     #[test]
-    fn above_is_centred_on_the_tip_with_a_small_gap() {
-        // Disc from y = 268 to 292: 8 pixels clear of a tip at y = 300
-        assert_eq!(centre(place(500.0, 300.0, Above, &[FULL_HD])), (500, 280));
+    fn corner_nestles_against_the_tail_of_the_arrow() {
+        // The tail ends 8 right and 14 down from the tip: a disc of radius 7
+        // centred 7 further each way touches it
+        assert_eq!(centre(500.0, 300.0, Corner, Medium), (515, 321));
+        // Whatever its size, the disc starts at the same spot
+        assert_eq!(centre(500.0, 300.0, Corner, Small), (513, 319));
+        assert_eq!(centre(500.0, 300.0, Corner, Large), (518, 324));
     }
 
     #[test]
-    fn right_and_below_stay_clear_of_the_arrow() {
-        assert_eq!(centre(place(500.0, 300.0, Right, &[FULL_HD])), (526, 300));
-        assert_eq!(centre(place(500.0, 300.0, Below, &[FULL_HD])), (524, 328));
+    fn under_and_top_leave_two_pixels() {
+        // Under: the arrow ends 19 below the tip, the disc starts at 21
+        assert_eq!(centre(500.0, 300.0, Under, Medium), (505, 328));
+        // Top: the disc ends 2 above the tip, centred on it
+        assert_eq!(centre(500.0, 300.0, Top, Medium), (500, 291));
+        assert_eq!(centre(500.0, 300.0, Top, Large), (500, 288));
     }
 
     #[test]
     fn the_disc_starts_four_pixels_inside_the_window() {
-        // Window corner = centre - radius (12) - inset (4)
-        assert_eq!(place(500.0, 300.0, Above, &[FULL_HD]), (484, 264));
+        // Window corner = centre - radius (7) - inset (4)
+        assert_eq!(
+            place(500.0, 300.0, look(Corner, Medium), &[FULL_HD]),
+            (504, 310)
+        );
     }
 
     #[test]
     fn follows_the_scale_of_the_screen_the_pointer_is_on() {
-        // At 150 %: 30 px above the tip, radius 18, inset 6
+        // At 150 %: centre (22.5, 31.5) from the tip, radius 10.5, inset 6
         assert_eq!(
-            place(2500.0, 300.0, Above, &[FULL_HD, SCALED]),
-            (2500 - 24, 300 - 30 - 24)
+            place(2500.0, 300.0, look(Corner, Medium), &[FULL_HD, SCALED]),
+            (2506, 315)
         );
-        assert_eq!(place(500.0, 300.0, Above, &[FULL_HD, SCALED]), (484, 264));
+        assert_eq!(
+            place(500.0, 300.0, look(Corner, Medium), &[FULL_HD, SCALED]),
+            (504, 310)
+        );
     }
 
     #[test]
-    fn at_the_top_edge_above_becomes_below_past_the_arrow() {
-        // Centre 32 px under the tip: the disc starts 20 px under it
-        assert_eq!(centre(place(500.0, 10.0, Above, &[FULL_HD])), (500, 42));
-        // Enough room: stays above
-        assert_eq!(centre(place(500.0, 32.0, Above, &[FULL_HD])), (500, 12));
+    fn at_the_bottom_edge_the_disc_goes_just_above_the_tip() {
+        assert_eq!(centre(500.0, 1070.0, Corner, Medium), (515, 1061));
+        assert_eq!(centre(500.0, 1070.0, Under, Medium), (505, 1061));
+        // Enough room: stays where it was asked
+        assert_eq!(centre(500.0, 1050.0, Corner, Medium), (515, 1071));
     }
 
     #[test]
-    fn at_the_other_edges_the_disc_goes_to_the_opposite_side() {
-        assert_eq!(centre(place(1900.0, 300.0, Right, &[FULL_HD])), (1874, 300));
-        assert_eq!(centre(place(500.0, 1070.0, Below, &[FULL_HD])), (524, 1042));
-        assert_eq!(
-            centre(place(1915.0, 1075.0, Below, &[FULL_HD])),
-            (1891, 1047)
-        );
+    fn at_the_top_edge_top_goes_under_the_arrow() {
+        assert_eq!(centre(500.0, 5.0, Top, Medium), (500, 33));
+        assert_eq!(centre(500.0, 16.0, Top, Medium), (500, 7));
+    }
+
+    #[test]
+    fn at_the_right_edge_the_disc_goes_left_of_the_tip() {
+        assert_eq!(centre(1910.0, 300.0, Corner, Medium), (1895, 321));
+        // Both edges at once, in the corner of the screen
+        assert_eq!(centre(1915.0, 1075.0, Corner, Medium), (1900, 1066));
     }
 
     #[test]
     fn is_never_cut_by_an_edge() {
-        // Above is centred on the tip: at the left edge it slides right
-        assert_eq!(centre(place(3.0, 300.0, Above, &[FULL_HD])), (12, 280));
-        assert_eq!(centre(place(1918.0, 300.0, Above, &[FULL_HD])), (1908, 280));
+        // Top is centred on the tip: at the left edge it slides right
+        assert_eq!(centre(3.0, 300.0, Top, Medium), (7, 291));
+        assert_eq!(centre(1918.0, 300.0, Top, Medium), (1913, 291));
         // And does not spill onto the screen next door
-        let (left, _) = place(1915.0, 300.0, Right, &[FULL_HD, SCALED]);
-        assert!(left + 4 + 24 <= 1920);
+        let (left, _) = place(1915.0, 300.0, look(Corner, Large), &[FULL_HD, SCALED]);
+        assert!(left + 4 + 20 <= 1920);
     }
 
     #[test]
     fn works_without_knowing_the_screens() {
-        assert_eq!(place(100.0, 100.0, Above, &[]), (84, 64));
+        assert_eq!(place(100.0, 100.0, look(Corner, Medium), &[]), (104, 110));
         // A pointer outside every known screen (a monitor plugged in since)
-        assert_eq!(centre(place(-500.0, 100.0, Right, &[FULL_HD])), (-474, 100));
+        let corner = place(-500.0, 100.0, look(Top, Medium), &[FULL_HD]);
+        assert_eq!(corner, (-511, 80));
     }
 }

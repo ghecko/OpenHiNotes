@@ -64,7 +64,7 @@ so clicking it does not move your cursor out of the application you are in.
 Wait for "Recording" before speaking: a microphone takes a moment to start.
 
 The tray icon is dark when idle, red while recording, amber while transcribing.
-A small mark next to the mouse pointer shows the same thing where you are
+A small mark against the mouse pointer shows the same thing where you are
 looking: a red dot that moves with your voice while recording, a spinner
 while the text is on its way, an exclamation mark for a few seconds when a
 dictation failed.
@@ -99,12 +99,16 @@ dictation failed.
   tray icon. A click on the icon then shows the window, another click or its
   `x` hides it; the shortcut works either way and the icon's colour shows the
   state.
-- **Show a mark next to the mouse pointer during a dictation**: on by
+- **Show a mark against the mouse pointer during a dictation**: on by
   default. The mark follows the pointer, lets clicks through and never takes
   the focus. Nothing is changed in Windows: the mouse cursors stay as they
-  are. **Where the mark sits**: just above the pointer's tip (default), to its
-  right, or below it to the right. At the edge of a screen it goes to the
-  other side of the tip.
+  are. **Where the mark sits**: against the lower right of the arrow
+  (default, where Windows puts its own "working" ring), under the arrow, or
+  just above its tip. At the edge of a screen it goes to the other side of
+  the tip. **Size of the mark**: small, medium (default) or large. The
+  positions are measured for the standard Windows pointer; with a larger
+  pointer, "Under the arrow" may sit on it. Changing one of these shows the
+  mark against the pointer for a few seconds, before you save.
 - **Start with Windows**: registers the exe where it currently is. Turn it off
   and on again after moving the exe.
 

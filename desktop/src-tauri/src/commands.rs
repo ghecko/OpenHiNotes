@@ -7,9 +7,9 @@ use tauri_plugin_autostart::ManagerExt;
 
 use crate::api::{self, ApiClient, Identity};
 use crate::audio::{self, InputDevice};
-use crate::config::{self, Settings, Trigger};
-use crate::controller::{self, Controller, Status};
-use crate::{hotkey, inject, tray};
+use crate::config::{self, BadgePosition, BadgeSize, Settings, Trigger};
+use crate::controller::{self, Controller, Phase, Status};
+use crate::{badge, hotkey, inject, tray};
 
 #[tauri::command]
 pub fn get_status(controller: State<'_, Controller>) -> Status {
@@ -174,6 +174,29 @@ pub fn save_settings(app: AppHandle, form: SettingsForm) -> Result<SettingsView,
 
     controller::publish(&app);
     Ok(settings_view(&app))
+}
+
+/// What the mark next to the pointer should draw: asked by its page when it
+/// loads, then sent to it as "badge-look" events.
+#[tauri::command]
+pub fn get_badge_look() -> badge::Drawing {
+    badge::drawing()
+}
+
+/// The Settings window changed how the mark looks: show it next to the
+/// pointer for a moment with these values, saved or not.
+#[tauri::command]
+pub fn preview_badge(
+    app: AppHandle,
+    controller: State<'_, Controller>,
+    enabled: bool,
+    position: BadgePosition,
+    size: BadgeSize,
+) {
+    // A dictation in progress owns the mark
+    if controller.status().phase == Phase::Idle {
+        badge::preview(&app, enabled, badge::Look { position, size });
+    }
 }
 
 #[tauri::command]

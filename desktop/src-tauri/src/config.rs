@@ -41,17 +41,43 @@ pub enum TrayClick {
     Dictate,
 }
 
-/// Where the mark sits, relative to the tip of the mouse pointer.
+/// Where the mark sits, relative to the arrow of the mouse pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum BadgePosition {
-    /// Centred just above the tip
+    /// Against the lower right of the arrow, where Windows puts its own
+    /// "working" ring: it reads as part of the pointer and hides nothing of
+    /// what is pointed at. The positions of the first version of the mark
+    /// (a larger disc, further away) are read as this one.
     #[default]
-    Above,
-    /// To the right of the tip, at the same height
-    Right,
-    /// Below and to the right, past the arrow
-    Below,
+    #[serde(alias = "above", alias = "right", alias = "below")]
+    Corner,
+    /// Centred under the arrow
+    Under,
+    /// Just above the tip
+    Top,
+}
+
+/// How large the mark is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BadgeSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl BadgeSize {
+    /// Diameter of the disc, in logical pixels. The arrow of the standard
+    /// pointer is 12 wide and 19 tall.
+    pub fn diameter(self) -> f64 {
+        match self {
+            BadgeSize::Small => 10.0,
+            BadgeSize::Medium => 14.0,
+            BadgeSize::Large => 20.0,
+        }
+    }
 }
 
 /// What started a dictation. It decides the language and whether Enter
@@ -97,6 +123,7 @@ pub struct Settings {
     /// Show a mark next to the mouse pointer while recording and transcribing
     pub pointer_badge: bool,
     pub pointer_badge_position: BadgePosition,
+    pub pointer_badge_size: BadgeSize,
     /// A recording stops by itself after this long
     pub max_seconds: u32,
     /// Add a space after the text, so two dictations in a row do not stick together
@@ -120,7 +147,8 @@ impl Default for Settings {
             tray_click: TrayClick::Widget,
             show_at_startup: true,
             pointer_badge: true,
-            pointer_badge_position: BadgePosition::Above,
+            pointer_badge_position: BadgePosition::Corner,
+            pointer_badge_size: BadgeSize::Medium,
             max_seconds: 300,
             trailing_space: true,
             widget_position: None,
@@ -262,13 +290,39 @@ mod tests {
         assert!(s.show_at_startup);
         // A settings file written before the pointer mark existed
         assert!(s.pointer_badge);
-        assert_eq!(s.pointer_badge_position, BadgePosition::Above);
+        assert_eq!(s.pointer_badge_position, BadgePosition::Corner);
+        assert_eq!(s.pointer_badge_size, BadgeSize::Medium);
         // ... and before the second shortcut: none, and nothing presses Enter
         assert_eq!(s.second_hotkey, "");
         assert_eq!(s.second_language, SAME_LANGUAGE);
         assert!(!s.second_send);
         assert!(!s.presses_enter(Trigger::Main));
         assert!(!s.presses_enter(Trigger::Second));
+    }
+
+    #[test]
+    fn positions_of_the_first_mark_do_not_reset_the_settings() {
+        // A file saved when the mark was a larger disc "above", "right" or
+        // "below": an unknown value would throw the whole file away
+        for old in ["above", "right", "below"] {
+            let json = format!(r#"{{"hotkey": "F9", "pointer_badge_position": "{old}"}}"#);
+            let s: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(s.pointer_badge_position, BadgePosition::Corner, "{old}");
+            assert_eq!(s.hotkey, "F9");
+        }
+        let s: Settings = serde_json::from_str(
+            r#"{"pointer_badge_position": "under", "pointer_badge_size": "small"}"#,
+        )
+        .unwrap();
+        assert_eq!(s.pointer_badge_position, BadgePosition::Under);
+        assert_eq!(s.pointer_badge_size, BadgeSize::Small);
+        // Written back under the new names
+        let json = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(
+            json.contains(r#""pointer_badge_position":"corner""#),
+            "{json}"
+        );
+        assert!(json.contains(r#""pointer_badge_size":"medium""#), "{json}");
     }
 
     #[test]

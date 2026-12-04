@@ -1,10 +1,16 @@
-/* The mark next to the mouse pointer. The window around it is transparent
+/* The mark against the mouse pointer. The window around it is transparent
    and lets clicks through; only the disc is drawn. Same colours as the tray
    icon: red while recording, amber while transcribing.
 
    The disc is pinned to the top-left corner of the window, 4px in, and is
-   24px wide: badge.rs counts on both to put it where it should be. Windows
-   makes the window wider than asked, so nothing here may depend on its size. */
+   --size wide (set by badge.js, from the settings): badge.rs counts on both
+   to put it where it should be. Windows makes the window wider than asked,
+   so nothing here may depend on its size. Everything inside the disc is a
+   share of --size, so the three sizes look the same. */
+
+:root {
+  --size: 14px;
+}
 
 html,
 body {
@@ -27,8 +33,8 @@ body {
   top: 4px;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: var(--size);
+  height: var(--size);
   border-radius: 50%;
   background: rgba(11, 23, 48, 0.9);
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
@@ -46,8 +52,8 @@ body:not([data-state='']) #mark {
 
 /* Recording: the dot grows with the voice (--level is set from badge.js) */
 #dot {
-  width: 14px;
-  height: 14px;
+  width: 72%;
+  height: 72%;
   border-radius: 50%;
   background: #ef4444;
   transform: scale(var(--level, 0.6));
@@ -62,18 +68,20 @@ body:not([data-state='']) #mark {
 [data-state='starting'] #dot {
   display: block;
   background: transparent;
-  box-shadow: inset 0 0 0 2px #ef4444;
+  box-shadow: inset 0 0 0 max(1.5px, calc(var(--size) * 0.1)) #ef4444;
   opacity: 0.75;
   transform: none;
 }
 
 [data-state='busy'] #ring {
   display: block;
-  width: 14px;
-  height: 14px;
+  width: 72%;
+  height: 72%;
   border-radius: 50%;
-  border: 2px solid rgba(245, 158, 11, 0.3);
+  border: max(1.5px, calc(var(--size) * 0.14)) solid rgba(245, 158, 11, 0.3);
+  /* Half of the ring is lit: a quarter is lost on a disc this small */
   border-top-color: #f59e0b;
+  border-right-color: #f59e0b;
   box-sizing: border-box;
   animation: spin 0.8s linear infinite;
 }
@@ -85,7 +93,7 @@ body:not([data-state='']) #mark {
 [data-state='error'] #bang {
   display: block;
   color: #0b1730;
-  font: 700 15px/1 'Segoe UI', system-ui, sans-serif;
+  font: 700 calc(var(--size) * 0.7) / 1 'Segoe UI', system-ui, sans-serif;
 }
 
 @keyframes spin {

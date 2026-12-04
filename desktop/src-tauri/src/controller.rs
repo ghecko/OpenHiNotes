@@ -266,7 +266,10 @@ pub fn publish(app: &AppHandle) {
         app,
         &status,
         settings.pointer_badge,
-        settings.pointer_badge_position,
+        badge::Look {
+            position: settings.pointer_badge_position,
+            size: settings.pointer_badge_size,
+        },
     );
     let _ = app.emit("status", status);
 }

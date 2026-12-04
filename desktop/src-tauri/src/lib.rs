@@ -44,6 +44,8 @@ pub fn run() {
             commands::widget_moved,
             commands::get_settings,
             commands::save_settings,
+            commands::get_badge_look,
+            commands::preview_badge,
             commands::forget_api_key,
             commands::test_connection,
             commands::list_microphones,
