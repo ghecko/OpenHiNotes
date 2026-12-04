@@ -14,6 +14,7 @@ const fields = {
   hotkey: $('hotkey'),
   trailingSpace: $('trailing-space'),
   showAtStartup: $('show-at-startup'),
+  pointerBadge: $('pointer-badge'),
   autostart: $('autostart'),
 };
 
@@ -62,6 +63,7 @@ function show(view) {
   setRadio('tray-click', s.tray_click);
   fields.trailingSpace.checked = s.trailing_space;
   fields.showAtStartup.checked = s.show_at_startup;
+  fields.pointerBadge.checked = s.pointer_badge;
   fields.autostart.checked = view.autostart;
 
   hasSavedKey = Boolean(view.key_hint);
@@ -83,6 +85,7 @@ function collect() {
       max_seconds: Number(fields.maxSeconds.value) || 300,
       trailing_space: fields.trailingSpace.checked,
       show_at_startup: fields.showAtStartup.checked,
+      pointer_badge: fields.pointerBadge.checked,
     },
     api_key: fields.apiKey.value,
     autostart: fields.autostart.checked,

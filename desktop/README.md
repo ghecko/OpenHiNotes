@@ -63,6 +63,10 @@ so clicking it does not move your cursor out of the application you are in.
 Wait for "Recording" before speaking: a microphone takes a moment to start.
 
 The tray icon is dark when idle, red while recording, amber while transcribing.
+A small mark next to the mouse pointer shows the same thing where you are
+looking: a red dot that moves with your voice while recording, a spinner
+while the text is on its way, an exclamation mark for a few seconds when a
+dictation failed.
 
 ## Settings
 
@@ -84,6 +88,10 @@ The tray icon is dark when idle, red while recording, amber while transcribing.
   tray icon. A click on the icon then shows the window, another click or its
   `x` hides it; the shortcut works either way and the icon's colour shows the
   state.
+- **Show a mark next to the mouse pointer during a dictation**: on by
+  default. The mark follows the pointer, lets clicks through and never takes
+  the focus. Nothing is changed in Windows: the mouse cursors stay as they
+  are.
 - **Start with Windows**: registers the exe where it currently is. Turn it off
   and on again after moving the exe.
 
@@ -121,15 +129,18 @@ shortcut / tray / button
 ```
 
 `ui/` is the interface (plain HTML, CSS and JavaScript, no build step):
-`index.html` is the small window, `settings.html` the form. `tray.rs` holds
-the tray icon and the windows, `hotkey.rs` the shortcut, `config.rs` the
-settings and the key.
+`index.html` is the small window, `settings.html` the form, `badge.html` the
+mark next to the pointer. `tray.rs` holds the tray icon and the windows,
+`badge.rs` moves the mark, `hotkey.rs` the shortcut, `config.rs` the settings
+and the key.
 
 ## Development
 
 The app also builds and runs on Linux, which is how it is tested outside
 Windows. There the key comes from the `OPENHINOTES_API_KEY` environment
-variable and the text always ends up in the clipboard.
+variable and the text always ends up in the clipboard. The mark next to the
+pointer needs a compositing desktop to be transparent, and a window manager
+may keep it at a corner of the screen instead of off it while idle.
 
 ```bash
 cd desktop/src-tauri

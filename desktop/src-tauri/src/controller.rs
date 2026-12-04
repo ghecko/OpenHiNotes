@@ -22,7 +22,7 @@ use crate::api::{ApiClient, ApiError};
 use crate::audio::Recorder;
 use crate::config::{self, OutputMode, Settings};
 use crate::inject::{self, Delivery};
-use crate::{focus, tray};
+use crate::{badge, focus, tray};
 
 /// Shorter than this is a slip of the finger, not a dictation
 const MIN_SECONDS: f32 = 0.4;
@@ -231,8 +231,10 @@ fn controller(app: &AppHandle) -> tauri::State<'_, Controller> {
 
 /// Tell the windows and the tray what the current state is.
 pub fn publish(app: &AppHandle) {
-    let status = controller(app).status();
+    let state = controller(app);
+    let status = state.status();
     tray::refresh(app, &status);
+    badge::update(app, &status, state.settings().pointer_badge);
     let _ = app.emit("status", status);
 }
 

@@ -25,6 +25,26 @@
         "focusable": false,
         "focus": false,
         "visible": false
+      },
+      {
+        "label": "badge",
+        "url": "badge.html",
+        "title": "OpenHiNotes Dictation: pointer mark",
+        "width": 32,
+        "height": 32,
+        "x": -20000,
+        "y": -20000,
+        "resizable": false,
+        "maximizable": false,
+        "minimizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false,
+        "focus": false,
+        "visible": false
       }
     ],
     "security": {

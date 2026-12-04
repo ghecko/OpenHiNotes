@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the two windows may do besides calling this app's own commands: receive its events.",
-  "windows": ["widget", "settings"],
+  "description": "What the windows may do besides calling this app's own commands: receive its events.",
+  "windows": ["widget", "settings", "badge"],
   "permissions": ["core:event:default"]
 }

@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod audio;
+mod badge;
 mod commands;
 pub mod config;
 mod controller;
@@ -54,6 +55,7 @@ pub fn run() {
             app.manage(Controller::new(config_dir));
 
             tray::create(&handle)?;
+            badge::setup(&handle);
             focus::start_tracking();
 
             let settings = handle.state::<Controller>().settings();

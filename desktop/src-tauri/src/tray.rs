@@ -217,6 +217,10 @@ pub fn place_widget(app: &AppHandle) {
 /// the main thread (the tray menu handler, a synchronous command) deadlocks
 /// the event loop: the window comes up blank and can no longer be closed.
 pub fn open_settings(app: &AppHandle) {
+    // Being created: it shows up by itself, and is not ready to be handled
+    if SETTINGS_OPENING.load(Ordering::SeqCst) {
+        return;
+    }
     if let Some(window) = app.get_webview_window(SETTINGS) {
         let _ = window.unminimize();
         let _ = window.show();

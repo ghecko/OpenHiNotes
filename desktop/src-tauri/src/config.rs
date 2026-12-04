@@ -59,6 +59,8 @@ pub struct Settings {
     /// Show the small window when the app starts. Off = only the tray icon,
     /// until the icon is clicked.
     pub show_at_startup: bool,
+    /// Show a mark next to the mouse pointer while recording and transcribing
+    pub pointer_badge: bool,
     /// A recording stops by itself after this long
     pub max_seconds: u32,
     /// Add a space after the text, so two dictations in a row do not stick together
@@ -78,6 +80,7 @@ impl Default for Settings {
             output: OutputMode::Type,
             tray_click: TrayClick::Widget,
             show_at_startup: true,
+            pointer_badge: true,
             max_seconds: 300,
             trailing_space: true,
             widget_position: None,
@@ -196,6 +199,8 @@ mod tests {
         assert_eq!(s.max_seconds, 300);
         assert!(s.trailing_space);
         assert!(s.show_at_startup);
+        // A settings file written before the pointer mark existed
+        assert!(s.pointer_badge);
     }
 
     #[test]
