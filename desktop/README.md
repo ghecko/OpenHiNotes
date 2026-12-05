@@ -176,6 +176,14 @@ key is not in that file: it is in the Windows Credential Manager, under
   back to the one with the text and try again). An application that rewrites
   what is typed (automatic correction, added spaces before punctuation) can
   leave a character or two, or take one too many.
+- Nothing is typed, pasted or erased while Ctrl, Alt, Shift or the Windows
+  key is down: with one of them down, each character would be a shortcut of
+  the application in front (in a terminal, text would arrive as `^D^R^N`).
+  The app waits for the keys to be let go of, and the small window says
+  "Release the keys". That is why the shortcuts that erase and correct act
+  when you release them. After 5 seconds a dictation is left in the
+  clipboard instead, and an erasure or a correction is given up (it can be
+  asked again).
 - A correction on request changes the text in its window the same way: it
   erases from the first word that changes to the end, then types the end
   again, with the same limits as erasing. If the text is no longer in reach

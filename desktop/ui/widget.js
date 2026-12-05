@@ -90,7 +90,9 @@ function render(previous) {
   }
   if (status.phase === 'transcribing') {
     body.dataset.view = 'transcribing';
-    setLine(title, status.correcting ? 'Correcting…' : `Transcribing…${enterMark()}`);
+    // The text is there, and waits for Ctrl, Alt, Shift or Win to be let go of
+    const waiting = status.correcting ? 'Correcting…' : `Transcribing…${enterMark()}`;
+    setLine(title, status.keys_held ? 'Release the keys' : waiting);
     setLine(detail, 'Click the button to cancel');
     return;
   }
