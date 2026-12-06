@@ -60,6 +60,11 @@
       "nsis": {
         "installMode": "currentUser"
       }
+    },
+    "linux": {
+      "deb": {
+        "depends": ["libasound2", "libssl3"]
+      }
     }
   }
 }

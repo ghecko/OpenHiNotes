@@ -28,23 +28,43 @@ nothing is written.
 
 ## Install
 
-Download `OpenHiNotes Dictation_<version>_x64-setup.exe` from the
-[releases](https://github.com/ghecko/OpenHiNotes/releases) of the project
-(the ones named "OpenHiNotes Dictation") and run it. It installs for the
-current user only, without administrator rights, and adds the app to the
-Start menu. To update, run the installer of the newer version: settings and
-key are kept. To remove the app, use Windows Settings > Apps.
+The [releases](https://github.com/ghecko/OpenHiNotes/releases) of the project
+named "OpenHiNotes Dictation" hold one file per platform:
+
+| Your computer | File |
+|---|---|
+| Windows, Intel or AMD processor | `OpenHiNotes-Dictation_<version>_windows-x64-setup.exe` |
+| Windows on ARM (Snapdragon) | `OpenHiNotes-Dictation_<version>_windows-arm64-setup.exe` |
+| Linux, Intel or AMD processor | `OpenHiNotes-Dictation_<version>_linux-x64.deb` (experimental) |
+| Linux on ARM | `OpenHiNotes-Dictation_<version>_linux-arm64.deb` (experimental) |
+
+**Windows**: run the installer. It installs for the current user only,
+without administrator rights, and adds the app to the Start menu. To update,
+run the installer of the newer version: settings and key are kept. To remove
+the app, use Windows Settings > Apps.
 
 - The installer is not signed. Windows SmartScreen may show "Windows
   protected your PC" the first time: check the file against the `.sha256`
-  published next to it (`Get-FileHash .\"OpenHiNotes Dictation_<version>_x64-setup.exe"`
-  in PowerShell), then "More info" > "Run anyway".
+  published next to it (`Get-FileHash` on the file in PowerShell gives the
+  same value), then "More info" > "Run anyway".
 - Uninstalling leaves your API key in the Windows Credential Manager. Remove
   it first with "Forget the saved key" in the app's Settings, or revoke the
   key in OpenHiNotes.
 
-The installer is built by the repository's "Desktop app installer" workflow
-when a `desktop-v<version>` tag is pushed (see
+**Linux** (Debian, Ubuntu): `sudo apt install ./OpenHiNotes-Dictation_<version>_linux-arm64.deb`,
+then start `openhinotes-dictation` with your key in the environment
+(`OPENHINOTES_API_KEY=ohn_... openhinotes-dictation`). This is the build the
+app is tested with outside Windows, not a finished Linux app:
+
+- the text is not typed into the application in front, it is left in the
+  clipboard for you to paste (so there is nothing to erase or to correct in
+  place either);
+- the key is not kept in a keyring, it is read from that variable;
+- the global shortcuts only work in an X11 session, not under Wayland; the
+  tray icon and the button of the small window work in both.
+
+The files are built by the repository's "Desktop app installer" workflow when
+a `desktop-v<version>` tag is pushed (see
 `.github/workflows/desktop-installer.yml`), or by hand as described below.
 
 ## Build
