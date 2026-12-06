@@ -9,6 +9,23 @@ Any microphone works, including a HiDock H1 or P1 plugged in over USB.
 It needs an OpenHiNotes server with API keys enabled, see
 [docs/API_KEYS.md](../docs/API_KEYS.md).
 
+## When something goes wrong
+
+Start the app with the environment variable `OPENHINOTES_DICTATION_LOG` set
+to `1`, for instance from PowerShell:
+
+```powershell
+$env:OPENHINOTES_DICTATION_LOG = "1"; & "$env:LOCALAPPDATA\OpenHiNotes Dictation\openhinotes-dictation.exe"
+```
+
+It then writes what it does to
+`%APPDATA%\com.openhinotes.dictation\dictation.log`: each shortcut as it
+arrives, which of Ctrl, Alt, Shift and Win Windows reports as down at that
+moment, the kind of window the text went to, how long it waited and how it
+was delivered. Never the text that was dictated, the server address or the
+key: the file can be attached to a bug report as it is. Without the variable
+nothing is written.
+
 ## Install
 
 Download `OpenHiNotes Dictation_<version>_x64-setup.exe` from the
@@ -180,7 +197,7 @@ key is not in that file: it is in the Windows Credential Manager, under
   key is down: with one of them down, each character would be a shortcut of
   the application in front (in a terminal, text would arrive as `^D^R^N`).
   The app waits for the keys to be let go of, and the small window says
-  "Release the keys". That is why the shortcuts that erase and correct act
+  which ones ("Release Ctrl+Alt"). That is why the shortcuts that erase and correct act
   when you release them. After 5 seconds a dictation is left in the
   clipboard instead, and an erasure or a correction is given up (it can be
   asked again).

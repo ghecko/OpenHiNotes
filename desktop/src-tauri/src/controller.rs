@@ -36,7 +36,7 @@ use crate::config::{self, Correction, OutputMode, Settings, Trigger, SHORTCUTS};
 use crate::focus::WindowId;
 use crate::history::History;
 use crate::inject::{self, Delivery};
-use crate::{badge, focus, tray};
+use crate::{badge, diag, focus, tray};
 
 /// Shorter than this is a slip of the finger, not a dictation
 const MIN_SECONDS: f32 = 0.4;
@@ -95,8 +95,8 @@ pub struct Status {
     pub erasable: Option<usize>,
     /// The wait in progress is for a correction, not for a transcription
     pub correcting: bool,
-    /// The text is ready and waits for Ctrl, Alt, Shift or Win to be let go of
-    pub keys_held: bool,
+    /// The text is ready and waits for these keys to be let go of ("Ctrl+Alt")
+    pub keys_held: Option<String>,
     /// The last dictation can be checked against the vocabulary now
     pub correctable: bool,
     /// The text on show was checked: how many words were replaced
@@ -144,7 +144,7 @@ struct Inner {
     /// Where the last dictation was typed, while it can be erased
     erasable: Option<Erasable>,
     correcting: bool,
-    keys_held: bool,
+    keys_held: Option<String>,
     /// How the last dictation was delivered, until it has been checked
     /// against the vocabulary. None once checked, sent with Enter or erased.
     uncorrected: Option<Delivery>,
@@ -223,7 +223,7 @@ impl Inner {
                 .filter(|erasable| self.phase == Phase::Idle && !erasable.expired())
                 .map(Erasable::count),
             correcting: self.correcting,
-            keys_held: self.keys_held,
+            keys_held: self.keys_held.clone(),
             correctable: self.correctable(),
             corrected: self.corrected,
             correction_error: self.correction_error.clone(),
@@ -294,7 +294,7 @@ impl Controller {
                 delivery: None,
                 erasable: None,
                 correcting: false,
-                keys_held: false,
+                keys_held: None,
                 uncorrected: None,
                 corrected: None,
                 correction_error: None,
@@ -528,7 +528,7 @@ pub fn stop(app: &AppHandle) {
         };
         inner.phase = Phase::Transcribing;
         inner.correcting = false;
-        inner.keys_held = false;
+        inner.keys_held = None;
         inner.generation += 1;
         (
             recorder,
@@ -571,7 +571,7 @@ pub fn retry(app: &AppHandle) {
         inner.trigger = kept.trigger;
         inner.phase = Phase::Transcribing;
         inner.correcting = false;
-        inner.keys_held = false;
+        inner.keys_held = None;
         inner.generation += 1;
         inner.clear_note();
         (
@@ -759,7 +759,18 @@ async fn send(
         };
         // The window the keystrokes are about to go to, to find the text again
         let window = focus::foreground();
-        inject::deliver(&typed, mode, enter).map(|delivery| (delivery, window))
+        diag!(
+            "text of {} characters ready: {mode:?} into a window of class [{}], keys down: [{}]",
+            inject::erase_count(&typed),
+            focus::front_class(),
+            inject::held_modifiers_by_side()
+        );
+        let delivered = inject::deliver(&typed, mode, enter);
+        diag!(
+            "delivered: {:?}, Enter asked: {enter}",
+            delivered.as_ref().map_err(|_| "failed")
+        );
+        delivered.map(|delivery| (delivery, window))
     })
     .await;
 
@@ -793,7 +804,7 @@ fn finish(app: &AppHandle, generation: u64, outcome: Outcome) {
         inner.phase = Phase::Idle;
         inner.task = None;
         inner.correcting = false;
-        inner.keys_held = false;
+        inner.keys_held = None;
         match outcome {
             Outcome::Text {
                 text,
@@ -855,32 +866,33 @@ fn finish(app: &AppHandle, generation: u64, outcome: Outcome) {
 /// shortcut is being held, or the next one is being prepared), say what the
 /// text is waiting for.
 async fn announce_held_keys(app: &AppHandle, generation: u64) {
-    if !keys_stay_held().await {
+    let Some(keys) = keys_stay_held().await else {
         return;
-    }
+    };
     {
         let state = controller(app);
         let mut inner = state.inner.lock().unwrap();
         if inner.generation != generation || inner.phase != Phase::Transcribing {
             return;
         }
-        inner.keys_held = true;
+        inner.keys_held = Some(keys);
     }
     publish(app);
 }
 
-/// Whether Ctrl, Alt, Shift or Win is still down after `HELD_NOTICE`. Comes
-/// back as soon as they are up: a shortcut that was only tapped costs the
-/// time of the tap, not the whole wait.
-async fn keys_stay_held() -> bool {
+/// Which of Ctrl, Alt, Shift and Win are still down after `HELD_NOTICE`
+/// ("Ctrl+Alt"), None when they are all up. Comes back as soon as they are
+/// up: a shortcut that was only tapped costs the time of the tap, not the
+/// whole wait.
+async fn keys_stay_held() -> Option<String> {
     let deadline = Instant::now() + HELD_NOTICE;
     while inject::modifier_held() {
         if Instant::now() >= deadline {
-            return true;
+            return Some(inject::held_modifiers()).filter(|keys| !keys.is_empty());
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    false
+    None
 }
 
 /// Stop offering to erase the last dictation once its time is up.
@@ -914,6 +926,15 @@ pub fn erase_last(app: &AppHandle) {
     let taken = {
         let state = controller(app);
         let mut inner = state.inner.lock().unwrap();
+        diag!(
+            "erase asked: phase {:?}, text that can be erased: {}",
+            inner.phase,
+            match &inner.erasable {
+                None => "none".to_string(),
+                Some(erasable) if erasable.expired() => "too old".to_string(),
+                Some(erasable) => format!("{} characters", erasable.count()),
+            }
+        );
         if inner.phase != Phase::Idle {
             return;
         }
@@ -933,13 +954,13 @@ pub fn erase_last(app: &AppHandle) {
     async_runtime::spawn(async move {
         // Asked for with a shortcut, its keys are still down: Backspace waits
         // for them, and says so if they stay down
-        if keys_stay_held().await {
+        if let Some(keys) = keys_stay_held().await {
             let waiting = {
                 let state = controller(&app);
                 let mut inner = state.inner.lock().unwrap();
                 let waiting = inner.generation == generation && inner.phase == Phase::Idle;
                 if waiting {
-                    inner.note("Release the keys: the text is erased then", false);
+                    inner.note(format!("Release {keys}: the text is erased then"), false);
                 }
                 waiting
             };
@@ -949,12 +970,30 @@ pub fn erase_last(app: &AppHandle) {
         }
         let (window, count) = (erasable.window, erasable.count());
         let erased = async_runtime::spawn_blocking(move || {
-            if !focus::bring_back(window) {
+            let in_front = focus::bring_back(window);
+            diag!(
+                "erase: its window in front: {in_front} (class [{}]), keys down: [{}]",
+                focus::front_class(),
+                inject::held_modifiers_by_side()
+            );
+            if !in_front {
                 return Ok(false);
             }
             inject::erase(count).map(|()| true)
         })
         .await;
+        diag!(
+            "erase ended: {}",
+            match &erased {
+                Ok(Ok(true)) => "done".to_string(),
+                Ok(Ok(false)) => "another window in front".to_string(),
+                Ok(Err(unfinished)) => format!(
+                    "{} (keys pressed before that: {})",
+                    unfinished.reason, unfinished.started
+                ),
+                Err(error) => error.to_string(),
+            }
+        );
         {
             let state = controller(&app);
             let mut inner = state.inner.lock().unwrap();
@@ -996,6 +1035,11 @@ pub fn correct_last(app: &AppHandle) {
     let job = {
         let state = controller(app);
         let mut inner = state.inner.lock().unwrap();
+        diag!(
+            "correction asked: phase {:?}, can be corrected: {}",
+            inner.phase,
+            inner.correctable()
+        );
         if !inner.correctable() {
             return;
         }
@@ -1048,6 +1092,10 @@ async fn correct_and_replace(
         });
     }
     let count = checked.replacements.len();
+    diag!(
+        "correction: {count} replacement(s) for a text of {} characters",
+        text.chars().count()
+    );
 
     // Where the text is now, unless the wait was cancelled meanwhile. Its
     // record is taken out for as long as keys may be pressed: should this be
@@ -1173,7 +1221,7 @@ pub fn cancel(app: &AppHandle) {
         }
         inner.phase = Phase::Idle;
         inner.correcting = false;
-        inner.keys_held = false;
+        inner.keys_held = None;
         inner.note("Cancelled", false);
     }
     publish(app);

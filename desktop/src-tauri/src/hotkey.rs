@@ -10,6 +10,7 @@ use tauri_plugin_global_shortcut::{
 
 use crate::config::{HotkeyMode, Settings, Trigger, SHORTCUTS};
 use crate::controller::{self, Controller};
+use crate::{diag, inject};
 
 /// Read a shortcut such as "Ctrl+Alt+Space". Empty means no shortcut.
 pub fn parse(text: &str) -> Result<Option<Shortcut>, String> {
@@ -186,7 +187,15 @@ pub fn resume(app: &AppHandle) -> Vec<String> {
 pub fn on_event(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
     let settings = app.state::<Controller>().settings();
     let pressed = event.state == ShortcutState::Pressed;
-    let trigger = match action_of(&settings, shortcut) {
+    let action = action_of(&settings, shortcut);
+    if diag::enabled() {
+        diag!(
+            "shortcut {action:?} {}, keys down: [{}]",
+            if pressed { "pressed" } else { "released" },
+            inject::held_modifiers_by_side()
+        );
+    }
+    let trigger = match action {
         Action::Dictate(trigger) => trigger,
         Action::Correct => {
             if pressed {

@@ -89,6 +89,11 @@ mod platform {
         activate(last_app_window(), front)
     }
 
+    pub fn front_class() -> String {
+        // SAFETY: no preconditions.
+        class_name(unsafe { GetForegroundWindow() })
+    }
+
     pub fn foreground() -> Option<isize> {
         // SAFETY: no preconditions.
         let front = unsafe { GetForegroundWindow() };
@@ -165,6 +170,10 @@ mod platform {
         None
     }
 
+    pub fn front_class() -> String {
+        String::new()
+    }
+
     pub fn bring_back(_window: isize) -> bool {
         false
     }
@@ -184,6 +193,13 @@ pub fn start_tracking() {
 /// no such window to type into.
 pub fn restore() -> bool {
     platform::restore()
+}
+
+/// The kind of window in front (its window class, as "Notepad" or
+/// "CASCADIA_HOSTING_WINDOW_CLASS" for Windows Terminal), for the diagnostic
+/// log. Never its title, which can hold a file name or a conversation.
+pub fn front_class() -> String {
+    platform::front_class()
 }
 
 /// The application window in front, which is where keystrokes go. None when

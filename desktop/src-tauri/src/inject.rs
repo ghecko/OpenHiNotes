@@ -121,6 +121,18 @@ pub fn modifier_held() -> bool {
     platform::modifier_held()
 }
 
+/// Which of them are down right now, as "Ctrl+Alt", to tell the user what
+/// the text is waiting for. Empty when none is.
+pub fn held_modifiers() -> String {
+    platform::held_modifiers(false)
+}
+
+/// The same with the side of each key ("LCtrl+RAlt"), for the diagnostic log:
+/// the right Alt of many keyboards is AltGr, which Windows reports as Ctrl+Alt.
+pub fn held_modifiers_by_side() -> String {
+    platform::held_modifiers(true)
+}
+
 /// Press Backspace `count` times in the window that has the keyboard focus.
 /// Blocks while doing so: call it off the UI thread.
 pub fn erase(count: usize) -> Result<(), Unfinished> {
@@ -163,10 +175,12 @@ mod platform {
     use std::time::{Duration, Instant};
 
     use super::Unfinished;
+    use crate::diag;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_LWIN, VK_MENU,
-        VK_RETURN, VK_RWIN, VK_SHIFT, VK_V,
+        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_LCONTROL,
+        VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT,
+        VK_RWIN, VK_SHIFT, VK_V,
     };
 
     /// Characters per SendInput call. Small batches with a pause in between:
@@ -204,14 +218,48 @@ mod platform {
 
     /// How long keystrokes wait for Ctrl, Alt, Shift and Win to be let go of
     const RELEASE_WAIT: Duration = Duration::from_secs(5);
-    const HELD: &str = "Ctrl, Alt, Shift or the Windows key was held down";
+
+    fn down(vk: VIRTUAL_KEY) -> bool {
+        // SAFETY: GetAsyncKeyState has no preconditions.
+        unsafe { GetAsyncKeyState(i32::from(vk.0)) < 0 }
+    }
 
     /// Ctrl, Alt, Shift or Win is down right now.
     pub fn modifier_held() -> bool {
         [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
-            .iter()
-            // SAFETY: GetAsyncKeyState has no preconditions.
-            .any(|vk| unsafe { GetAsyncKeyState(i32::from(vk.0)) } < 0)
+            .into_iter()
+            .any(down)
+    }
+
+    /// Each modifier key with its plain name and its name with its side.
+    const MODIFIERS: [(VIRTUAL_KEY, &str, &str); 8] = [
+        (VK_LCONTROL, "Ctrl", "LCtrl"),
+        (VK_RCONTROL, "Ctrl", "RCtrl"),
+        (VK_LMENU, "Alt", "LAlt"),
+        (VK_RMENU, "Alt", "RAlt"),
+        (VK_LSHIFT, "Shift", "LShift"),
+        (VK_RSHIFT, "Shift", "RShift"),
+        (VK_LWIN, "Win", "LWin"),
+        (VK_RWIN, "Win", "RWin"),
+    ];
+
+    pub fn held_modifiers(by_side: bool) -> String {
+        let mut names: Vec<&str> = Vec::new();
+        for (vk, plain, sided) in MODIFIERS {
+            let name = if by_side { sided } else { plain };
+            if down(vk) && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names.join("+")
+    }
+
+    /// Why nothing was sent: the keys that never came up.
+    fn held_error() -> String {
+        match held_modifiers(false) {
+            held if held.is_empty() => "a modifier key stayed down".into(),
+            held => format!("{held} stayed down"),
+        }
     }
 
     /// The hotkey's own Ctrl/Alt/Shift/Win may still be down when the text
@@ -219,13 +267,23 @@ mod platform {
     /// false when they are still down after `RELEASE_WAIT`: the caller must
     /// then send nothing.
     fn wait_for_modifiers_released() -> bool {
-        let deadline = Instant::now() + RELEASE_WAIT;
+        if !modifier_held() {
+            return true;
+        }
+        let started = Instant::now();
+        diag!("keys down: {}, waiting for them", held_modifiers(true));
         while modifier_held() {
-            if Instant::now() >= deadline {
+            if started.elapsed() >= RELEASE_WAIT {
+                diag!(
+                    "still down after {} s: {}",
+                    RELEASE_WAIT.as_secs(),
+                    held_modifiers(true)
+                );
                 return false;
             }
             sleep(Duration::from_millis(20));
         }
+        diag!("keys up after {} ms", started.elapsed().as_millis());
         true
     }
 
@@ -235,7 +293,7 @@ mod platform {
             // Before every batch, not only the first: with Ctrl or Alt down
             // each character is read as a shortcut by the application
             if !wait_for_modifiers_released() {
-                return Err(HELD.into());
+                return Err(held_error());
             }
             let mut inputs = Vec::with_capacity(chunk.len() * 2);
             for &unit in chunk {
@@ -249,13 +307,14 @@ mod platform {
             send(&inputs)?;
             sleep(PAUSE);
         }
+        diag!("typed {} characters as keystrokes", units.len());
         Ok(())
     }
 
     pub fn press_paste() -> Result<(), String> {
         // Alt or Shift down would make it another shortcut than Ctrl+V
         if !wait_for_modifiers_released() {
-            return Err(HELD.into());
+            return Err(held_error());
         }
         let none = KEYBD_EVENT_FLAGS(0);
         send(&[
@@ -273,7 +332,7 @@ mod platform {
     pub fn press_enter() -> Result<(), String> {
         // Ctrl+Enter or Shift+Enter mean something else almost everywhere
         if !wait_for_modifiers_released() {
-            return Err(HELD.into());
+            return Err(held_error());
         }
         send(&[
             key(VK_RETURN, ENTER_SCAN, KEYBD_EVENT_FLAGS(0)),
@@ -291,12 +350,12 @@ mod platform {
             reason,
         };
         if !wait_for_modifiers_released() {
-            return Err(stopped(count, HELD.into()));
+            return Err(stopped(count, held_error()));
         }
         let mut left = count;
         while left > 0 {
             if modifier_held() {
-                return Err(stopped(left, HELD.into()));
+                return Err(stopped(left, held_error()));
             }
             let batch = left.min(CHUNK);
             let mut inputs = Vec::with_capacity(batch * 2);
@@ -308,6 +367,7 @@ mod platform {
             sleep(PAUSE);
             left -= batch;
         }
+        diag!("pressed Backspace {count} times");
         Ok(())
     }
 }
@@ -339,6 +399,10 @@ mod platform {
 
     pub fn modifier_held() -> bool {
         false
+    }
+
+    pub fn held_modifiers(_by_side: bool) -> String {
+        String::new()
     }
 }
 

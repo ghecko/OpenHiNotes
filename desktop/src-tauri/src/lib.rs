@@ -8,6 +8,7 @@ mod badge;
 mod commands;
 pub mod config;
 mod controller;
+pub mod diag;
 mod focus;
 mod history;
 mod hotkey;
@@ -57,6 +58,7 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let config_dir = app.path().app_config_dir()?;
+            diag::start(&config_dir);
             app.manage(Controller::new(config_dir));
 
             tray::create(&handle)?;
@@ -65,6 +67,18 @@ pub fn run() {
 
             let settings = handle.state::<Controller>().settings();
             let taken = hotkey::resume(&handle);
+            diag!(
+                "shortcuts: main [{}] ({:?}), second [{}], correct [{}], erase [{}]; not obtained: {:?}; \
+                 output {:?}, correction {:?}",
+                settings.hotkey,
+                settings.hotkey_mode,
+                settings.second_hotkey,
+                settings.correct_hotkey,
+                settings.erase_hotkey,
+                taken,
+                settings.output,
+                settings.correction,
+            );
             if !taken.is_empty() {
                 // Not fatal: the tray icon and the button still work. Shown in
                 // the small window, where a click opens the settings.
