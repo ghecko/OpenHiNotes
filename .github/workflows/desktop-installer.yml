@@ -1,13 +1,18 @@
-# Builds the Windows installer of the dictation app (desktop/).
+# Builds the dictation app (desktop/) for the platforms it is published for:
+#   Windows x64 and ARM64   an installer (per user, no administrator rights)
+#   Linux x64 and ARM64     a .deb package (experimental, see desktop/README.md)
 #
 # To publish a version:
 #   1. set it in desktop/src-tauri/tauri.conf.json and Cargo.toml
 #   2. git tag desktop-v0.1.0 && git push origin desktop-v0.1.0
-# The installer and its SHA-256 are then attached to a GitHub release of that
+# The files and their SHA-256 are then attached to a GitHub release of that
 # tag. The tag has to carry the version of tauri.conf.json.
 #
-# Run by hand from the Actions tab, it only builds: the installer is kept as
-# an artifact of the run and nothing is published.
+# Run by hand from the Actions tab, it only builds: the files are kept as
+# artifacts of the run and nothing is published.
+#
+# The ARM64 Linux machine (ubuntu-24.04-arm) is only offered to public
+# repositories.
 
 name: Desktop app installer
 
@@ -21,12 +26,54 @@ permissions:
 
 jobs:
   build:
-    name: Windows installer
-    runs-on: windows-latest
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    # A Linux package that fails to build does not hold back the Windows
+    # installers: the release is made with what was built
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundle: nsis
+            built: nsis/*-setup.exe
+            asset: windows-x64-setup.exe
+            test: true
+            experimental: false
+          # Built on the x64 machine, which has the ARM64 tools of Visual
+          # Studio. Its tests are those of the x64 build: they could not run here.
+          - name: Windows ARM64
+            runner: windows-latest
+            target: aarch64-pc-windows-msvc
+            bundle: nsis
+            built: nsis/*-setup.exe
+            asset: windows-arm64-setup.exe
+            test: false
+            experimental: false
+          - name: Linux x64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bundle: deb
+            built: deb/*.deb
+            asset: linux-x64.deb
+            test: true
+            experimental: true
+          - name: Linux ARM64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            bundle: deb
+            built: deb/*.deb
+            asset: linux-arm64.deb
+            test: true
+            experimental: true
     defaults:
       run:
-        shell: pwsh
+        # Git Bash on the Windows machines: one script for every platform
+        shell: bash
         working-directory: desktop/src-tauri
     steps:
       - uses: actions/checkout@v6
@@ -34,12 +81,37 @@ jobs:
           persist-credentials: false
 
       - name: Version of the app
+        id: version
         run: |
-          $version = (Get-Content tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "desktop-v$version") {
-            throw "The tag $env:GITHUB_REF_NAME does not match version $version of tauri.conf.json"
-          }
-          Write-Host "Building version $version"
+          version=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' tauri.conf.json | head -n 1)
+          if [ -z "$version" ]; then
+            echo "No version found in tauri.conf.json"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "desktop-v$version" ]; then
+            echo "The tag $GITHUB_REF_NAME does not match version $version of tauri.conf.json"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building version $version for ${{ matrix.target }}"
+
+      - name: Linux build packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libasound2-dev libxdo-dev libssl-dev pkg-config
+
+      - name: Rust
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Rust target
+        run: rustup target add ${{ matrix.target }}
 
       - uses: actions/cache@v5
         with:
@@ -47,42 +119,46 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            ~/.cargo/bin/cargo-tauri.exe
+            ~/.cargo/bin/cargo-tauri*
             desktop/src-tauri/target
-          key: desktop-windows-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+          key: desktop-${{ matrix.target }}-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
 
       - name: Tauri CLI
-        run: |
-          if (-not (Get-Command cargo-tauri -ErrorAction SilentlyContinue)) {
-            cargo install tauri-cli --version "^2" --locked
-          }
+        run: command -v cargo-tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
 
       - name: Unit tests
+        if: matrix.test
         run: cargo test --locked --lib
 
-      - name: Installer
-        run: cargo tauri build -- --locked
+      - name: Build
+        run: cargo tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} -- --locked
 
-      - name: Checksum
-        working-directory: desktop/src-tauri/target/release/bundle/nsis
+      - name: Name and checksum
         run: |
-          $setup = Get-ChildItem *-setup.exe
-          if ($setup.Count -ne 1) { throw "Expected one installer, found $($setup.Count)" }
-          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
-          # Same layout as sha256sum, so that "sha256sum -c" reads it
-          "$hash  $($setup.Name)" | Out-File -Encoding ascii "$($setup.Name).sha256"
-          Get-Content "$($setup.Name).sha256"
+          set -- target/${{ matrix.target }}/release/bundle/${{ matrix.built }}
+          if [ $# -ne 1 ] || [ ! -f "$1" ]; then
+            echo "Expected one file, found: $*"
+            exit 1
+          fi
+          # No space in the published name: GitHub would replace it, and the
+          # name written in the .sha256 file would no longer be the file's
+          name="OpenHiNotes-Dictation_${{ steps.version.outputs.version }}_${{ matrix.asset }}"
+          mkdir -p dist
+          cp "$1" "dist/$name"
+          cd dist
+          sha256sum "$name" > "$name.sha256"
+          cat "$name.sha256"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: installer
-          path: |
-            desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
-            desktop/src-tauri/target/release/bundle/nsis/*-setup.exe.sha256
+          name: ${{ matrix.target }}
+          path: desktop/src-tauri/dist/*
           if-no-files-found: error
 
   release:
     name: GitHub release
+    # After the builds, even if an experimental one failed; never when a
+    # Windows build did
     if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
@@ -93,8 +169,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: installer
-          path: installer
+          path: dist
+          merge-multiple: true
 
       - name: Publish
         env:
@@ -102,7 +178,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" installer/* \
+          ls -l dist
+          gh release create "$TAG" dist/* \
             --verify-tag \
             --title "OpenHiNotes Dictation ${TAG#desktop-v}" \
-            --notes "Windows installer of the dictation app, per user, no administrator rights. See desktop/README.md. The file is not signed: check it against the .sha256 next to it; SmartScreen may ask for confirmation the first time."
+            --notes "Dictation app for an OpenHiNotes server. See desktop/README.md.
+
+          - Windows (x64, ARM64): installer per user, no administrator rights. Not signed: SmartScreen may ask for confirmation the first time.
+          - Linux (x64, ARM64): .deb package, experimental. The text is left in the clipboard instead of being typed, the API key is read from the OPENHINOTES_API_KEY environment variable, and the shortcuts need an X11 session.
+
+          Each file comes with its SHA-256 in the .sha256 file of the same name."
