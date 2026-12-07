@@ -200,6 +200,11 @@ key is not in that file: it is in the Windows Credential Manager, under
 - Text cannot be typed into a window that runs as administrator unless this
   app does too (Windows blocks it). The text is then left in the clipboard and
   the small window says "Copied: press Ctrl+V".
+- In the Notepad of Windows 11 the text is pasted, even when the setting says
+  to type it: while its spell check is on, Notepad mixes up characters that
+  are typed that fast (runs of letters come out as copies of a later one, the
+  end of the text as spaces). As with any pasted text, it then also sits in
+  the clipboard, in place of what was there.
 - The last 10 texts can be copied again from the tray menu. They are only
   kept in memory, never written to disk, and are gone when the app closes or
   when you pick "Forget them" at the bottom of that list.

@@ -759,10 +759,17 @@ async fn send(
         };
         // The window the keystrokes are about to go to, to find the text again
         let window = focus::foreground();
+        let class = focus::front_class();
+        let asked = mode;
+        let mode = inject::mode_for(&class, asked);
         diag!(
-            "text of {} characters ready: {mode:?} into a window of class [{}], keys down: [{}]",
+            "text of {} characters ready: {mode:?}{} into a window of class [{class}], keys down: [{}]",
             inject::erase_count(&typed),
-            focus::front_class(),
+            if mode == asked {
+                ""
+            } else {
+                " (not typed: this application garbles typed text)"
+            },
             inject::held_modifiers_by_side()
         );
         let delivered = inject::deliver(&typed, mode, enter);
@@ -1135,6 +1142,7 @@ async fn correct_and_replace(
         if !focus::bring_back(window) {
             return Ok(None);
         }
+        let mode = inject::mode_for(&focus::front_class(), mode);
         inject::replace_tail(erase, &tail, mode).map(Some)
     })
     .await;

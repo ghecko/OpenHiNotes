@@ -6,6 +6,10 @@
 //! runs as administrator and this app does not), the text is left in the
 //! clipboard so it is never lost.
 //!
+//! A few applications garble text that is typed that fast (see
+//! `PASTE_INSTEAD_OF_TYPING`): the text is pasted into those, whatever the
+//! setting.
+//!
 //! Enter is only pressed when the dictation asked for it (the second
 //! shortcut, when set to), and only after text that really reached the window.
 //!
@@ -25,6 +29,28 @@ pub enum Delivery {
     Pasted,
     /// In the clipboard, waiting for a Ctrl+V
     Clipboard,
+}
+
+/// Windows that garble text typed as keystrokes, by window class.
+///
+/// "Notepad": the Notepad of Windows 11 while its spell check is on (seen in
+/// December 2026). Of keystrokes that arrive in a burst it reads whole runs
+/// as copies of a later one: "problème" arrived as "bbbblème", and the end
+/// of a text as that many spaces. Pasted text arrives whole.
+const PASTE_INSTEAD_OF_TYPING: [&str; 1] = ["Notepad"];
+
+/// How to deliver into a window of class `class` (see `focus::front_class`)
+/// when the user asked for `mode`: the same, except that text is pasted where
+/// typing it is known to fail.
+pub fn mode_for(class: &str, mode: OutputMode) -> OutputMode {
+    let garbles_typing = PASTE_INSTEAD_OF_TYPING
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(class));
+    if mode == OutputMode::Type && garbles_typing {
+        OutputMode::Paste
+    } else {
+        mode
+    }
 }
 
 /// One line of text, ready to be typed.
@@ -409,6 +435,27 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_is_pasted_where_typing_fails() {
+        assert_eq!(mode_for("Notepad", OutputMode::Type), OutputMode::Paste);
+        assert_eq!(mode_for("notepad", OutputMode::Type), OutputMode::Paste);
+        // Only typing is replaced, and never by more than was asked
+        assert_eq!(mode_for("Notepad", OutputMode::Paste), OutputMode::Paste);
+        assert_eq!(
+            mode_for("Notepad", OutputMode::Clipboard),
+            OutputMode::Clipboard
+        );
+        // Everywhere else the setting decides
+        for class in [
+            "CASCADIA_HOSTING_WINDOW_CLASS",
+            "Notepad++",
+            "Chrome_WidgetWin_1",
+            "",
+        ] {
+            assert_eq!(mode_for(class, OutputMode::Type), OutputMode::Type);
+        }
+    }
 
     #[test]
     fn text_becomes_one_line() {
