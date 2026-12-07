@@ -1,6 +1,6 @@
 [package]
 name = "openhinotes-dictation"
-version = "0.1.1"
+version = "0.1.2"
 description = "Dictate anywhere on Windows: record, transcribe with your OpenHiNotes server, type the text where the cursor is"
 edition = "2021"
 license = "MIT"
