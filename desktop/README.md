@@ -204,7 +204,10 @@ key is not in that file: it is in the Windows Credential Manager, under
   to type it: while its spell check is on, Notepad mixes up characters that
   are typed that fast (runs of letters come out as copies of a later one, the
   end of the text as spaces). As with any pasted text, it then also sits in
-  the clipboard, in place of what was there.
+  the clipboard, in place of what was there. Notepad loses presses of
+  Backspace in the same way, so erasing the dictation presses Ctrl+Z once
+  there instead (Ctrl+Y brings the text back), and a correction undoes the
+  text and pastes it again whole.
 - The last 10 texts can be copied again from the tray menu. They are only
   kept in memory, never written to disk, and are gone when the app closes or
   when you pick "Forget them" at the bottom of that list.

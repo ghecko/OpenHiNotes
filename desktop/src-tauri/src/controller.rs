@@ -174,6 +174,9 @@ struct Erasable {
     /// The text exactly as it was typed, with its space at the end
     typed: String,
     at: Instant,
+    /// Taken back with one undo instead of Backspace: it went in as one
+    /// paste, into a window that loses keys pressed in a burst
+    undo: bool,
 }
 
 impl Erasable {
@@ -777,18 +780,22 @@ async fn send(
             "delivered: {:?}, Enter asked: {enter}",
             delivered.as_ref().map_err(|_| "failed")
         );
-        delivered.map(|delivery| (delivery, window))
+        delivered.map(|delivery| {
+            let undo = inject::taken_back_by_undo(&class, delivery);
+            (delivery, window, undo)
+        })
     })
     .await;
 
     match delivered {
-        Ok(Ok((delivery, window))) => Outcome::Text {
+        Ok(Ok((delivery, window, undo))) => Outcome::Text {
             erasable: window
                 .filter(|_| can_be_erased(delivery, enter, &text))
                 .map(|window| Erasable {
                     window,
                     typed: text.clone(),
                     at: Instant::now(),
+                    undo,
                 }),
             text: text.trim_end().to_string(),
             delivery,
@@ -975,18 +982,23 @@ pub fn erase_last(app: &AppHandle) {
                 publish(&app);
             }
         }
-        let (window, count) = (erasable.window, erasable.count());
+        let (window, count, undo) = (erasable.window, erasable.count(), erasable.undo);
         let erased = async_runtime::spawn_blocking(move || {
             let in_front = focus::bring_back(window);
             diag!(
-                "erase: its window in front: {in_front} (class [{}]), keys down: [{}]",
+                "erase{}: its window in front: {in_front} (class [{}]), keys down: [{}]",
+                if undo { " (one undo)" } else { "" },
                 focus::front_class(),
                 inject::held_modifiers_by_side()
             );
             if !in_front {
                 return Ok(false);
             }
-            inject::erase(count).map(|()| true)
+            if undo {
+                inject::undo().map(|()| true)
+            } else {
+                inject::erase(count).map(|()| true)
+            }
         })
         .await;
         diag!(
@@ -1137,13 +1149,19 @@ async fn correct_and_replace(
     };
     let (erase, tail) = inject::retype(&target.typed, &typed);
     let (window, tail, mode) = (target.window, tail.to_string(), settings.output);
+    let (undo, whole) = (target.undo, typed.clone());
     announce_held_keys(app, generation).await;
     let replaced = async_runtime::spawn_blocking(move || {
         if !focus::bring_back(window) {
             return Ok(None);
         }
-        let mode = inject::mode_for(&focus::front_class(), mode);
-        inject::replace_tail(erase, &tail, mode).map(Some)
+        if undo {
+            // Where Backspace cannot be pressed that fast: the text that was
+            // pasted is undone, and pasted again as it should be
+            inject::replace_pasted(&whole).map(Some)
+        } else {
+            inject::replace_tail(erase, &tail, mode).map(Some)
+        }
     })
     .await;
 
@@ -1157,6 +1175,7 @@ async fn correct_and_replace(
                 window,
                 typed,
                 at: Instant::now(),
+                undo,
             }),
             count,
         },

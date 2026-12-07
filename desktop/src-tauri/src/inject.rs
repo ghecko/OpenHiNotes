@@ -6,9 +6,9 @@
 //! runs as administrator and this app does not), the text is left in the
 //! clipboard so it is never lost.
 //!
-//! A few applications garble text that is typed that fast (see
-//! `PASTE_INSTEAD_OF_TYPING`): the text is pasted into those, whatever the
-//! setting.
+//! A few applications cannot be given keys that fast (see
+//! `NO_BURST_OF_KEYS`): the text is pasted into those, whatever the setting,
+//! and taken back with one undo.
 //!
 //! Enter is only pressed when the dictation asked for it (the second
 //! shortcut, when set to), and only after text that really reached the window.
@@ -31,26 +31,38 @@ pub enum Delivery {
     Clipboard,
 }
 
-/// Windows that garble text typed as keystrokes, by window class.
+/// Windows that cannot be given keys in a burst, by window class. A single
+/// shortcut does arrive: text is pasted there, and taken back with one undo.
 ///
 /// "Notepad": the Notepad of Windows 11 while its spell check is on (seen in
-/// December 2026). Of keystrokes that arrive in a burst it reads whole runs
-/// as copies of a later one: "problème" arrived as "bbbblème", and the end
-/// of a text as that many spaces. Pasted text arrives whole.
-const PASTE_INSTEAD_OF_TYPING: [&str; 1] = ["Notepad"];
+/// December 2026). Of characters typed in a burst it reads whole runs as
+/// copies of a later one: "problème" arrived as "bbbblème", and the end of a
+/// text as that many spaces. Of 283 presses of Backspace it took only a part.
+const NO_BURST_OF_KEYS: [&str; 1] = ["Notepad"];
+
+fn no_burst_of_keys(class: &str) -> bool {
+    NO_BURST_OF_KEYS
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(class))
+}
 
 /// How to deliver into a window of class `class` (see `focus::front_class`)
 /// when the user asked for `mode`: the same, except that text is pasted where
 /// typing it is known to fail.
 pub fn mode_for(class: &str, mode: OutputMode) -> OutputMode {
-    let garbles_typing = PASTE_INSTEAD_OF_TYPING
-        .iter()
-        .any(|known| known.eq_ignore_ascii_case(class));
-    if mode == OutputMode::Type && garbles_typing {
+    if mode == OutputMode::Type && no_burst_of_keys(class) {
         OutputMode::Paste
     } else {
         mode
     }
+}
+
+/// Whether a text delivered into a window of class `class` is taken back
+/// with one undo instead of one Backspace per character. Only where
+/// Backspace cannot be pressed that fast, and only for a text that went in
+/// as one paste: that is what one undo takes back.
+pub fn taken_back_by_undo(class: &str, delivery: Delivery) -> bool {
+    delivery == Delivery::Pasted && no_burst_of_keys(class)
 }
 
 /// One line of text, ready to be typed.
@@ -165,6 +177,13 @@ pub fn erase(count: usize) -> Result<(), Unfinished> {
     platform::press_backspace(count)
 }
 
+/// Press Ctrl+Z once in the window that has the keyboard focus: for a text
+/// that went in as one paste (see `taken_back_by_undo`). Unlike Backspace it
+/// does not depend on where the caret is, and the application can redo it.
+pub fn undo() -> Result<(), Unfinished> {
+    platform::press_undo()
+}
+
 /// What it takes to turn `old`, as it sits right before the caret, into
 /// `new`: how many characters to erase from its end, and what to type then.
 /// The beginning they share is left alone, so that a word corrected near the
@@ -195,6 +214,21 @@ pub fn replace_tail(count: usize, tail: &str, mode: OutputMode) -> Result<Delive
     })
 }
 
+/// Time left to the application to undo before the next shortcut arrives:
+/// these are the windows that lose keys which come in a burst.
+const AFTER_UNDO: Duration = Duration::from_millis(200);
+
+/// Replace a text that went in as one paste: one undo takes it back, then
+/// `new` is pasted whole. Blocks.
+pub fn replace_pasted(new: &str) -> Result<Delivery, Unfinished> {
+    undo()?;
+    std::thread::sleep(AFTER_UNDO);
+    deliver(new, OutputMode::Paste, false).map_err(|reason| Unfinished {
+        started: true,
+        reason,
+    })
+}
+
 #[cfg(windows)]
 mod platform {
     use std::thread::sleep;
@@ -206,7 +240,7 @@ mod platform {
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
         KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_LCONTROL,
         VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT,
-        VK_RWIN, VK_SHIFT, VK_V,
+        VK_RWIN, VK_SHIFT, VK_V, VK_Z,
     };
 
     /// Characters per SendInput call. Small batches with a pause in between:
@@ -351,6 +385,27 @@ mod platform {
         ])
     }
 
+    pub fn press_undo() -> Result<(), Unfinished> {
+        // Shift down would make it a redo in many applications
+        let not_pressed = |reason: String| Unfinished {
+            started: false,
+            reason,
+        };
+        if !wait_for_modifiers_released() {
+            return Err(not_pressed(held_error()));
+        }
+        let none = KEYBD_EVENT_FLAGS(0);
+        send(&[
+            key(VK_CONTROL, 0, none),
+            key(VK_Z, 0, none),
+            key(VK_Z, 0, KEYEVENTF_KEYUP),
+            key(VK_CONTROL, 0, KEYEVENTF_KEYUP),
+        ])
+        .map_err(not_pressed)?;
+        diag!("pressed Ctrl+Z");
+        Ok(())
+    }
+
     /// Scan code of the main Enter key. Sent along with the virtual key:
     /// terminals pass it on to the program they run.
     const ENTER_SCAN: u16 = 0x1C;
@@ -423,6 +478,10 @@ mod platform {
         })
     }
 
+    pub fn press_undo() -> Result<(), Unfinished> {
+        press_backspace(0)
+    }
+
     pub fn modifier_held() -> bool {
         false
     }
@@ -454,6 +513,18 @@ mod tests {
             "",
         ] {
             assert_eq!(mode_for(class, OutputMode::Type), OutputMode::Type);
+        }
+    }
+
+    #[test]
+    fn a_pasted_text_is_taken_back_by_undo_where_backspace_fails() {
+        assert!(taken_back_by_undo("Notepad", Delivery::Pasted));
+        // One undo takes back one paste, nothing else
+        assert!(!taken_back_by_undo("Notepad", Delivery::Typed));
+        assert!(!taken_back_by_undo("Notepad", Delivery::Clipboard));
+        // Ctrl+Z means something else in a terminal: Backspace everywhere else
+        for class in ["CASCADIA_HOSTING_WINDOW_CLASS", "Chrome_WidgetWin_1", ""] {
+            assert!(!taken_back_by_undo(class, Delivery::Pasted));
         }
     }
 
