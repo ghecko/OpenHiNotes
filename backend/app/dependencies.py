@@ -3,6 +3,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.services.auth import AuthService
+from app.services.api_keys import ApiKeyService, is_api_key
 from app.models.user import User, UserRole
 from sqlalchemy import select
 import uuid
@@ -14,8 +15,17 @@ async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    """Get the current authenticated user from the JWT token."""
+    """Get the current authenticated user from the JWT token.
+
+    API keys are refused here: a route accepts them only if it opts in with
+    ``get_current_user_or_api_key``.
+    """
     token = credentials.credentials
+    if is_api_key(token):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="API keys are not accepted on this endpoint",
+        )
     payload = AuthService.decode_token(token)
 
     if payload is None:
@@ -59,6 +69,27 @@ async def get_current_user(
         )
 
     return user
+
+
+def get_current_user_or_api_key(scope: str):
+    """Dependency for the few routes an app may call with an API key.
+
+    A browser session (JWT) passes exactly as with ``get_current_user``. An
+    API key passes only if it carries ``scope``. Because every other route
+    keeps ``get_current_user``, a key can never reach account, sharing or
+    admin routes, including routes added later.
+    """
+
+    async def dependency(
+        credentials: HTTPAuthorizationCredentials = Depends(security),
+        db: AsyncSession = Depends(get_db),
+    ) -> User:
+        if is_api_key(credentials.credentials):
+            _, user = await ApiKeyService.authenticate(db, credentials.credentials, scope)
+            return user
+        return await get_current_user(credentials, db)
+
+    return dependency
 
 
 async def require_admin(

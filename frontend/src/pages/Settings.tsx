@@ -5,6 +5,7 @@ import { authApi } from '@/api/auth';
 import { Save, Loader, Fingerprint, Lock, CheckCircle, AlertCircle, Bell, BookA } from 'lucide-react';
 import { VoiceProfileManager } from '@/components/VoiceProfileManager';
 import { VocabularyEditor } from '@/components/VocabularyEditor';
+import { ApiKeysCard } from '@/components/ApiKeysCard';
 import { settingsApi } from '@/api/settings';
 import { notificationsApi, NotificationPreferences } from '@/api/notifications';
 
@@ -311,8 +312,9 @@ export function Settings() {
     null
   );
   const [voiceFingerprintingEnabled, setVoiceFingerprintingEnabled] = useState<boolean | null>(null);
+  const [apiKeysEnabled, setApiKeysEnabled] = useState(false);
 
-  // Check if voice fingerprinting is enabled by admin (uses /features endpoint, no admin required)
+  // Check which features the admin enabled (uses /features endpoint, no admin required)
   useEffect(() => {
     fetch('/api/settings/features', {
       headers: {
@@ -322,6 +324,7 @@ export function Settings() {
       .then((res) => res.json())
       .then((flags) => {
         setVoiceFingerprintingEnabled(flags.voice_fingerprinting_enabled === true);
+        setApiKeysEnabled(flags.api_keys_enabled === true);
       })
       .catch(() => {
         setVoiceFingerprintingEnabled(false);
@@ -439,6 +442,8 @@ export function Settings() {
             <VoiceProfileManager />
           </div>
         )}
+
+        <ApiKeysCard enabled={apiKeysEnabled} />
 
         <div className="bg-white dark:bg-gray-800 rounded-lg p-6 border border-gray-200 dark:border-gray-700">
           <h2 className="text-lg font-bold text-gray-900 dark:text-white mb-4">About</h2>

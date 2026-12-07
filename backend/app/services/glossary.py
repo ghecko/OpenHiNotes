@@ -10,6 +10,8 @@ ones of its collections. It is used two ways:
 * VoxHub ``context_bias`` (opt-in admin setting): the bare terms, for a
   transcription backend that supports biasing (Mistral's Voxtral Transcribe
   models do; the open Voxtral-Mini-3B-2507 does not).
+* Dictation (``services/dictation.py``): the LLM points at the misheard words
+  of a short text and only vocabulary terms can take their place.
 """
 
 import uuid
@@ -84,10 +86,8 @@ async def terms_for_transcription(db: AsyncSession, transcription) -> list[Gloss
     return await terms_for(db, [transcription.user_id], owner_collections)
 
 
-def prompt_block(terms: list[GlossaryTerm]) -> Optional[str]:
-    """Instructions telling the LLM how to use the vocabulary, or None if empty."""
-    if not terms:
-        return None
+def vocabulary_lines(terms: list[GlossaryTerm]) -> list[str]:
+    """One line per term for an LLM prompt, with the mis-transcriptions seen so far."""
     lines = []
     for t in terms[:MAX_PROMPT_TERMS]:
         aliases = (t.aliases or [])[:MAX_ALIASES_PER_TERM]
@@ -95,6 +95,14 @@ def prompt_block(terms: list[GlossaryTerm]) -> Optional[str]:
             lines.append(f"- {t.term} (heard as: {', '.join(aliases)})")
         else:
             lines.append(f"- {t.term}")
+    return lines
+
+
+def prompt_block(terms: list[GlossaryTerm]) -> Optional[str]:
+    """Instructions telling the LLM how to use the vocabulary, or None if empty."""
+    if not terms:
+        return None
+    lines = vocabulary_lines(terms)
     return (
         "The transcript comes from automatic speech recognition, which often misspells "
         "the domain terms below. Wherever the transcript contains a word or phrase that "

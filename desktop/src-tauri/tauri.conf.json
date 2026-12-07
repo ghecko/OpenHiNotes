@@ -1,0 +1,70 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "OpenHiNotes Dictation",
+  "mainBinaryName": "openhinotes-dictation",
+  "version": "0.1.2",
+  "identifier": "com.openhinotes.dictation",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "widget",
+        "url": "index.html",
+        "title": "OpenHiNotes Dictation",
+        "width": 320,
+        "height": 64,
+        "resizable": false,
+        "maximizable": false,
+        "minimizable": false,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false,
+        "focus": false,
+        "visible": false
+      },
+      {
+        "label": "badge",
+        "url": "badge.html",
+        "title": "OpenHiNotes Dictation: pointer mark",
+        "width": 32,
+        "height": 32,
+        "x": -20000,
+        "y": -20000,
+        "resizable": false,
+        "maximizable": false,
+        "minimizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false,
+        "focus": false,
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.png", "icons/icon.ico"],
+    "shortDescription": "Dictate anywhere with your OpenHiNotes server",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "linux": {
+      "deb": {
+        "depends": ["libasound2", "libssl3"]
+      }
+    }
+  }
+}

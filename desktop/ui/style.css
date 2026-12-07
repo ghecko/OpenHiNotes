@@ -1,0 +1,461 @@
+:root {
+  --navy: #0b1730;
+  --navy-raised: #15264a;
+  --teal: #2dd4bf;
+  --blue: #3b82f6;
+  --red: #ef4444;
+  --amber: #f59e0b;
+  --text-on-navy: #e8eefc;
+  --muted-on-navy: #93a4c8;
+  font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  font-size: 14px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+}
+
+/* ── The small window ─────────────────────────────────────────────── */
+
+body.widget {
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px 0 10px;
+  overflow: hidden;
+  background: var(--navy);
+  color: var(--text-on-navy);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#mic {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--teal), var(--blue));
+  color: #04122b;
+  display: grid;
+  place-items: center;
+  transition: transform 0.1s ease, background 0.2s ease;
+}
+
+#mic:hover {
+  transform: scale(1.06);
+}
+
+#mic:active {
+  transform: scale(0.96);
+}
+
+#mic .glyph {
+  width: 24px;
+  height: 24px;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#mic .glyph-stop,
+#mic .spinner {
+  display: none;
+}
+
+[data-phase='recording'] #mic {
+  background: var(--red);
+  color: #fff;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+[data-phase='recording'] #mic .glyph-mic,
+[data-phase='transcribing'] #mic .glyph-mic {
+  display: none;
+}
+
+[data-phase='recording'] #mic .glyph-stop {
+  display: block;
+}
+
+[data-phase='transcribing'] #mic {
+  background: var(--navy-raised);
+  color: var(--amber);
+}
+
+[data-phase='transcribing'] #mic .spinner {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border: 3px solid rgba(245, 158, 11, 0.25);
+  border-top-color: var(--amber);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 7px rgba(239, 68, 68, 0);
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+#grip {
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  cursor: grab;
+}
+
+.dragging #grip {
+  cursor: grabbing;
+}
+
+#title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#detail {
+  font-size: 12px;
+  color: var(--muted-on-navy);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#detail:empty {
+  display: none;
+}
+
+[data-view='result'] #title {
+  color: var(--teal);
+}
+
+[data-view='result'][data-warn='true'] #title {
+  color: var(--amber);
+}
+
+[data-view='result'] #detail,
+[data-view='error'] #grip,
+[data-phase='idle'][data-retry='true'] #grip {
+  cursor: pointer;
+}
+
+/* A kept recording: its hint takes the second line, the error keeps two */
+[data-phase='idle'][data-retry='true']:not([data-view='result']) #detail {
+  color: var(--teal);
+}
+
+[data-view='error'][data-retry='true'] #title {
+  -webkit-line-clamp: 2;
+}
+
+/* An error has no second line: it may use both */
+[data-view='error'] #title {
+  color: #fca5a5;
+  font-size: 13px;
+  line-height: 1.25;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+#meter {
+  display: none;
+  height: 3px;
+  margin-top: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+[data-view='recording'] #meter {
+  display: block;
+}
+
+#meter-fill {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--teal), var(--blue));
+}
+
+button.small {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-on-navy);
+}
+
+/* The small buttons sit closer to each other than to the text */
+button.small:not([hidden]) + button.small {
+  margin-left: -6px;
+}
+
+button.small[hidden] {
+  display: none;
+}
+
+button.small:hover {
+  background: var(--navy-raised);
+  color: var(--text-on-navy);
+}
+
+button.small svg {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ── Settings ─────────────────────────────────────────────────────── */
+
+body.settings {
+  --page: #f6f8fc;
+  --card: #ffffff;
+  --line: #d5dceb;
+  --text: #111a2e;
+  --muted: #5a6783;
+  --accent: #1d6fe0;
+  background: var(--page);
+  color: var(--text);
+}
+
+@media (prefers-color-scheme: dark) {
+  body.settings {
+    --page: #0b1730;
+    --card: #12213f;
+    --line: #2a3b62;
+    --text: #e8eefc;
+    --muted: #93a4c8;
+    --accent: #5aa2ff;
+    color-scheme: dark;
+  }
+}
+
+.settings form {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 16px 16px 0;
+}
+
+.settings section {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px 16px 16px;
+  margin-bottom: 12px;
+}
+
+.settings h2 {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+
+.settings label {
+  display: block;
+  margin-top: 12px;
+  margin-bottom: 4px;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.settings input[type='text'],
+.settings input[type='url'],
+.settings input[type='password'],
+.settings select {
+  width: 100%;
+  padding: 7px 9px;
+  font: inherit;
+  color: var(--text);
+  background: var(--page);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.settings input.listening {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.settings input:focus-visible,
+.settings select:focus-visible,
+.settings button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.settings fieldset {
+  border: 0;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.settings label.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0 0;
+  font-weight: 400;
+}
+
+.settings label.choice input {
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+
+.settings .hint {
+  margin: 5px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.settings .row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.settings .row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings label + .row {
+  margin-top: 0;
+}
+
+.settings button {
+  padding: 7px 14px;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.settings button:hover {
+  border-color: var(--accent);
+}
+
+.settings button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.settings button.primary {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+@media (prefers-color-scheme: dark) {
+  .settings button.primary {
+    color: #04122b;
+  }
+}
+
+.settings button.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.settings .result {
+  margin: 10px 0 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.settings .result:empty {
+  display: none;
+}
+
+.settings .result[data-kind='ok'] {
+  color: #15803d;
+}
+
+.settings .result[data-kind='warning'] {
+  color: #b45309;
+}
+
+.settings .result[data-kind='error'] {
+  color: #b91c1c;
+}
+
+@media (prefers-color-scheme: dark) {
+  .settings .result[data-kind='ok'] {
+    color: #4ade80;
+  }
+
+  .settings .result[data-kind='warning'] {
+    color: #fbbf24;
+  }
+
+  .settings .result[data-kind='error'] {
+    color: #fca5a5;
+  }
+}
+
+.settings footer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0 14px;
+  background: var(--page);
+}
+
+.settings footer .result {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.settings #version {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--muted);
+}

@@ -1,0 +1,57 @@
+[package]
+name = "openhinotes-dictation"
+version = "0.1.2"
+description = "Dictate anywhere on Windows: record, transcribe with your OpenHiNotes server, type the text where the cursor is"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "openhinotes_dictation"
+path = "src/lib.rs"
+
+[[bin]]
+name = "openhinotes-dictation"
+path = "src/main.rs"
+
+[features]
+# Production mode (interface embedded in the exe, no dev server), so that a
+# plain `cargo build --release` gives the real app without the Tauri CLI.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Audio capture (WASAPI on Windows)
+cpal = "0.18"
+# native-tls = SChannel on Windows: uses the Windows certificate store (a
+# private CA or a corporate TLS proxy just works) and needs no C toolchain.
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "multipart", "json"] }
+arboard = { version = "3", default-features = false }
+# Only for the pause before a retry; tokio is already there through Tauri
+tokio = { version = "1", features = ["time"] }
+
+[target.'cfg(windows)'.dependencies]
+# The API key lives in the Windows Credential Manager
+keyring = { version = "3", features = ["windows-native"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import time
 import uuid
 from typing import List, Optional
 from pathlib import Path
@@ -18,6 +19,7 @@ from fastapi import (
     Query,
 )
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_, false
 from app.database import get_db
@@ -58,11 +60,13 @@ from app.models.transcription_pin import transcription_pins
 from app.models.user import User, UserRole
 from app.models.transcription import Transcription, TranscriptionStatus
 from app.models.resource_share import ResourceType
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, get_current_user_or_api_key
+from app.services.api_keys import SCOPE_TRANSCRIBE
 from app.services.transcription import TranscriptionService
 from app.services.summary_queue import summary_queue
 from app.services.permissions import PermissionService
-from app.services import glossary
+from app.services import dictation, glossary
+from app.services.llm import LLMError
 from app.services.audio_concat import concat_audio_files, AudioConcatError
 from app.services.word_realign import realign_words, segment_confidence, synthesize_words
 
@@ -2045,7 +2049,8 @@ async def oneshot_transcribe(
     file: UploadFile = File(...),
     language: str = Form(None),
     diarize: bool = Form(True),
-    current_user: User = Depends(get_current_user),
+    align: bool = Form(True),
+    current_user: User = Depends(get_current_user_or_api_key(SCOPE_TRANSCRIBE)),
     db: AsyncSession = Depends(get_db),
 ):
     """Transcribe a single uploaded audio file and return the text right
@@ -2053,7 +2058,16 @@ async def oneshot_transcribe(
     no audio file kept after the response is built.
 
     Useful for quick STT requests where the user just wants the text.
+
+    The only transcription route that also accepts an API key (scope
+    ``transcribe``): this is what the desktop dictation app calls.
+
+    ``align=false`` is for dictation, where only the text is used: with
+    diarization off, VoxHub then skips word alignment, so the segment times
+    are approximate. ``timings`` in the answer gives the seconds spent here
+    in total and, when VoxHub reports them, in each of its stages.
     """
+    started = time.monotonic()
     if not file.filename:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -2083,6 +2097,7 @@ async def oneshot_transcribe(
             diarize=bool(diarize),
             db=db,
             context_bias=glossary.bias_terms(await glossary.terms_for(db, [current_user.id])),
+            align=bool(align),
         )
         parsed = TranscriptionService.parse_voxhub_response(voxhub_response)
         segments = parsed.get("segments") or []
@@ -2115,6 +2130,12 @@ async def oneshot_transcribe(
                     seg["speaker"] = None
             speakers = {}
 
+        voxhub_timings = voxhub_response.get("timings") if isinstance(voxhub_response, dict) else None
+        total = round(time.monotonic() - started, 3)
+        logger.info(
+            "One-shot transcription: %.2fs for %ss of audio (VoxHub stages: %s)",
+            total, parsed.get("duration"), voxhub_timings or "not reported",
+        )
         return {
             "original_filename": original_filename,
             "language": parsed.get("language") or language,
@@ -2122,6 +2143,7 @@ async def oneshot_transcribe(
             "text": parsed.get("text") or "",
             "segments": segments,
             "speakers": speakers,
+            "timings": {"total": total, "voxhub": voxhub_timings},
         }
     except HTTPException:
         raise
@@ -2137,3 +2159,42 @@ async def oneshot_transcribe(
         except OSError:
             pass
 
+
+class DictationCorrectionRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=dictation.MAX_TEXT_CHARS)
+
+
+@router.post("/oneshot/correct", status_code=status.HTTP_200_OK)
+async def oneshot_correct(
+    body: DictationCorrectionRequest,
+    current_user: User = Depends(get_current_user_or_api_key(SCOPE_TRANSCRIBE)),
+    db: AsyncSession = Depends(get_db),
+):
+    """Restore the caller's vocabulary in a dictated text, with the
+    configured LLM. **Nothing is persisted**, and the text is not logged.
+
+    The second route that accepts an API key (scope ``transcribe``): the
+    desktop dictation app calls it with the text ``/oneshot`` gave it.
+
+    The LLM only says which words were misheard and for which term; the
+    replacement is made here, and only with terms of the vocabulary. The
+    answer is therefore always the text that was sent, with some words
+    replaced by vocabulary terms (``replacements`` lists them), never text
+    of the model's own. ``reason`` is ``no_vocabulary`` when the caller has
+    no general vocabulary term: the LLM is then not called at all.
+
+    502 when the LLM cannot be reached, takes too long or does not answer in
+    the expected form: the caller keeps its text as it is.
+    """
+    try:
+        correction = await dictation.correct(db, current_user.id, body.text)
+    except LLMError as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+    return {
+        "text": correction.text,
+        "changed": bool(correction.replacements),
+        "replacements": [{"from": r.heard, "to": r.term} for r in correction.replacements],
+        "reason": correction.reason,
+        "model": correction.model,
+        "seconds": correction.seconds,
+    }
