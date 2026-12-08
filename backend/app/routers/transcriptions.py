@@ -1223,7 +1223,7 @@ async def decide_speaker_match(
 
     matches = dict(transcription.speaker_matches or {})
     match = dict(matches.get(speaker_label) or {})
-    if not match or not match.get("user_id"):
+    if not match or not (match.get("user_id") or match.get("person_id")):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No automatic identification recorded for {speaker_label}",
@@ -1253,12 +1253,20 @@ async def decide_speaker_match(
                 db, transcription, speaker_label, audio_path
             )
             label = f"From: {transcription.title or transcription.original_filename}"[:255]
-            await si.create_voice_profile(
-                db, user_id=uuid.UUID(match["user_id"]), embedding=embedding, label=label
-            )
+            if match.get("person_id"):
+                # One sample more for a named person: only the one who named them adds to it
+                person = await si.get_person(db, current_user.id, uuid.UUID(match["person_id"]))
+                if person is None:
+                    raise LookupError("this voice is not one of your known voices")
+                await si.create_voice_profile(db, None, embedding, label, person_id=person.id)
+            else:
+                await si.create_voice_profile(
+                    db, user_id=uuid.UUID(match["user_id"]), embedding=embedding, label=label
+                )
             logger.info(
-                "Enrolled %s (%s) from transcription %s for user %s",
-                speaker_label, source, transcription_id, match["user_id"],
+                "Enrolled %s (%s) from transcription %s for %s",
+                speaker_label, source, transcription_id,
+                f"person {match['person_id']}" if match.get("person_id") else f"user {match['user_id']}",
             )
             matches[speaker_label] = {**match, "enrolled_as": label}
             transcription.speaker_matches = dict(matches)
@@ -1336,6 +1344,11 @@ async def enroll_speaker_from_transcription(
     cuts the speaker's segments out of the audio (if still available) and
     asks VoxHub for an embedding. Enrolling yourself needs read access to the
     transcription; enrolling another user needs the admin role.
+
+    With ``person_name`` the voice is kept for someone who has no account,
+    under that name: one of the current user's known voices, looked for in
+    the transcriptions that user owns. The same name again (whatever the
+    case) adds a sample to the same person.
     """
     transcription = await TranscriptionService.get_transcription(db, transcription_id)
     if not transcription:
@@ -1350,15 +1363,24 @@ async def enroll_speaker_from_transcription(
     if not await si.is_feature_enabled(db):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Voice fingerprinting is disabled by the administrator")
 
-    target_user_id = body.user_id or current_user.id
-    if target_user_id != current_user.id and current_user.role != UserRole.admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only an administrator can enrol a voice for another user",
-        )
-    target = (await db.execute(select(User).where(User.id == target_user_id, User.is_active == True))).scalars().first()  # noqa: E712
-    if target is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
+    person_name = target = target_user_id = None
+    if body.person_name is not None:
+        if body.user_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Give a user or a name, not both")
+        try:
+            person_name = si.clean_person_name(body.person_name)
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    else:
+        target_user_id = body.user_id or current_user.id
+        if target_user_id != current_user.id and current_user.role != UserRole.admin:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only an administrator can enrol a voice for another user",
+            )
+        target = (await db.execute(select(User).where(User.id == target_user_id, User.is_active == True))).scalars().first()  # noqa: E712
+        if target is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
 
     labels = {seg.get("speaker") for seg in (transcription.segments or [])}
     if speaker_label not in labels:
@@ -1373,27 +1395,51 @@ async def enroll_speaker_from_transcription(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Embedding extraction failed: {e}")
 
     label = (body.label or f"From: {transcription.title or transcription.original_filename}")[:255]
-    profile = await si.create_voice_profile(db, user_id=target_user_id, embedding=embedding, label=label)
+    if person_name:
+        person = await si.get_or_create_person(db, current_user.id, person_name)
+        person_id, display_name = person.id, person.name
+        profile = await si.create_voice_profile(db, None, embedding, label, person_id=person_id)
+        who = {"person_id": str(person_id)}
+        # The name was given to this speaker, so it replaces what was there;
+        # but only someone who may edit the transcription changes what it shows
+        may_edit = await PermissionService.check_access(
+            db, current_user, ResourceType.transcription, transcription_id, "write"
+        )
+        rename = True
+    else:
+        profile = await si.create_voice_profile(db, user_id=target_user_id, embedding=embedding, label=label)
+        person_id, display_name = None, target.display_name or target.email
+        who = {"user_id": str(target_user_id)}
+        may_edit, rename = True, False  # only a speaker that has no name yet
 
-    # Reflect it in the identification metadata so the UI shows a confirmed badge.
-    matches = dict(transcription.speaker_matches or {})
-    matches[speaker_label] = {
-        **(matches.get(speaker_label) or {}),
-        "profile_id": str(profile.id),
-        "user_id": str(target_user_id),
-        "display_name": target.display_name or target.email,
-        "status": "confirmed",
-        "enrolled_as": label,
-    }
-    speakers = dict(transcription.speakers or {})
-    if speakers.get(speaker_label, speaker_label) == speaker_label:
-        speakers[speaker_label] = target.display_name or target.email
-    transcription.speaker_matches = matches
-    transcription.speakers = speakers
-    await db.commit()
+    if may_edit:
+        # Reflect it in the identification metadata so the UI shows a confirmed badge.
+        matches = dict(transcription.speaker_matches or {})
+        before = {k: v for k, v in (matches.get(speaker_label) or {}).items() if k not in ("user_id", "person_id")}
+        matches[speaker_label] = {
+            **before,
+            "profile_id": str(profile.id),
+            **who,
+            "display_name": display_name,
+            "status": "confirmed",
+            "enrolled_as": label,
+        }
+        speakers = dict(transcription.speakers or {})
+        if rename or speakers.get(speaker_label, speaker_label) == speaker_label:
+            speakers[speaker_label] = display_name
+        transcription.speaker_matches = matches
+        transcription.speakers = speakers
+        await db.commit()
 
-    logger.info("Enrolled %s from transcription %s (%s) for user %s", speaker_label, transcription_id, source, target_user_id)
-    return SpeakerEnrollResponse(profile_id=profile.id, user_id=target_user_id, label=label, source=source)
+    # Ids only: a person's name does not belong in the logs
+    logger.info(
+        "Enrolled %s from transcription %s (%s) for %s",
+        speaker_label, transcription_id, source, f"person {person_id}" if person_id else f"user {target_user_id}",
+    )
+    return SpeakerEnrollResponse(
+        profile_id=profile.id, user_id=target_user_id, person_id=person_id,
+        person_name=display_name if person_id else None, label=label, source=source,
+    )
 
 
 @router.patch("/{transcription_id}/segments/split", response_model=TranscriptionResponse)
@@ -2239,10 +2285,12 @@ async def oneshot_transcribe(
                 try:
                     from app.services.speaker_identification import (
                         match_speakers,
+                        match_threshold,
                         apply_speaker_matches,
                     )
                     matches = await match_speakers(
-                        db, speaker_embeddings, threshold=settings.speaker_match_threshold
+                        db, speaker_embeddings, threshold=await match_threshold(db),
+                        owner_id=current_user.id,
                     )
                     if matches:
                         speakers = apply_speaker_matches(speakers, matches)

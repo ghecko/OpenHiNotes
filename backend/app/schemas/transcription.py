@@ -31,12 +31,16 @@ class SpeakerEnrollRequest(BaseModel):
     """Save one diarized speaker of a transcription as a voice profile."""
     # Target user. Omitted = the current user. Another user requires admin.
     user_id: Optional[uuid.UUID] = None
+    # Or a person without an account, by name: kept for the current user only
+    person_name: Optional[str] = Field(None, max_length=120)
     label: Optional[str] = None
 
 
 class SpeakerEnrollResponse(BaseModel):
     profile_id: uuid.UUID
-    user_id: uuid.UUID
+    user_id: Optional[uuid.UUID] = None
+    person_id: Optional[uuid.UUID] = None
+    person_name: Optional[str] = None
     label: str
     source: Literal["stored", "audio"]
 
@@ -53,6 +57,7 @@ class VoiceSourcesResponse(BaseModel):
 class SpeakerMatchInfo(BaseModel):
     profile_id: Optional[uuid.UUID] = None
     user_id: Optional[uuid.UUID] = None
+    person_id: Optional[uuid.UUID] = None
     display_name: Optional[str] = None
     distance: Optional[float] = None
     confidence: Optional[float] = None

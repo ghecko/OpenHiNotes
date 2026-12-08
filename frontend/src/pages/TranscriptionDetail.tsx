@@ -519,9 +519,11 @@ export function TranscriptionDetail() {
     }
   }, [transcription?.id, transcription?.status, transcription?.recording_type, showSpeakerEditor, loadVoiceSources]);
 
-  const handleEnrollSpeaker = async (speakerLabel: string, userId: string | null, profileLabel: string) => {
+  const handleEnrollSpeaker = async (
+    speakerLabel: string, userId: string | null, profileLabel: string, personName?: string,
+  ) => {
     if (!transcription) return;
-    await transcriptionsApi.enrollSpeaker(transcription.id, speakerLabel, { userId, label: profileLabel });
+    await transcriptionsApi.enrollSpeaker(transcription.id, speakerLabel, { userId, personName, label: profileLabel });
     setTranscription(await transcriptionsApi.getTranscription(transcription.id));
     await loadVoiceSources(transcription.id);
   };
@@ -1805,6 +1807,7 @@ ${summary.content}
                 voiceSources={voiceSources}
                 onEnroll={handleEnrollSpeaker}
                 canEnrollOthers={authUser?.role === 'admin'}
+                selfName={authUser?.display_name || ''}
               />
             ) : (
               <button
