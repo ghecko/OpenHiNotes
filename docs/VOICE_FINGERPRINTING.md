@@ -199,6 +199,36 @@ Embeddings can be deleted without affecting the user account in any way. When em
 
 ---
 
+## People Without an Account (Known Voices)
+
+Most people in a meeting are not users of the instance. Their voice can be
+remembered all the same, under the name you give them.
+
+- In a transcript, open **Edit Speaker Names**, then **Remember this voice**
+  on a speaker and choose **Someone without an account**. The speaker's name
+  is proposed; change it if needed and save.
+- That person becomes one of your **known voices**. In your next recordings
+  a speaker with that voice gets the name by itself, with the same "auto"
+  badge to confirm or reject as for a user. Confirming with a sample added,
+  or remembering the same name again from another meeting, gives the person
+  one more voice sample: one per microphone or room helps.
+- **Settings, Voice Fingerprinting, Known voices** lists them, with their
+  number of samples, and lets you rename or forget them. Forgetting deletes
+  the samples; transcriptions keep the name where it is written.
+
+Known voices are private. They belong to the user who named them, nobody
+else sees the list, and they are only looked for in the transcriptions that
+user owns: a colleague's recordings are not searched for your known voices.
+One person is matched to one speaker at most, as for users.
+
+The embeddings are stored and encrypted exactly like the users' own
+(`voice_profiles`, with `person_id` instead of `user_id`; the names are in
+`voice_persons`). Remembering a voice needs the embedding retained with the
+transcription, or its audio still on the server.
+
+A voice print is personal data of the person it belongs to. Remember a
+voice only with that person's agreement, and forget it when they ask.
+
 ## Admin Configuration
 
 ### Enabling / Disabling the Feature
@@ -215,13 +245,12 @@ The feature is controlled by the `voice_fingerprinting_enabled` app setting:
 
 ### Matching Threshold
 
-The cosine distance threshold for speaker matching is configurable via `SPEAKER_MATCH_THRESHOLD` (default: `0.5`):
+How close a voice must be to a known one to be recognised is a cosine distance. An admin sets it in **Administration, Features, Voice match threshold** (0.05 to 0.9); without a value there, `SPEAKER_MATCH_THRESHOLD` applies (default: `0.3`).
 
-- `0.0` = identical (perfect match)
-- `0.5` = default threshold (good balance between precision and recall)
-- `1.0` = orthogonal (no similarity)
-- Lower values = stricter matching (fewer false positives, more missed identifications)
-- Higher values = looser matching (more identifications, risk of false positives)
+- `0.0` = identical (perfect match), `1.0` = unrelated
+- Lower values = stricter matching (fewer strangers given a name, more known voices missed)
+- Higher values = looser matching (more voices recognised, more risk of a wrong name)
+- The distance of every speaker, recognised or not, is kept in `transcriptions.speaker_matches`: look at a few before changing the threshold
 
 ---
 
@@ -236,6 +265,10 @@ The cosine distance threshold for speaker matching is configurable via `SPEAKER_
 | `DELETE` | `/api/voice-profiles/{id}` | Delete one of own embeddings |
 | `DELETE` | `/api/voice-profiles` | Delete all own embeddings (GDPR self-erasure) |
 | `GET` | `/api/settings/features` | Check if voice fingerprinting is enabled |
+| `POST` | `/api/transcriptions/{id}/speakers/{label}/enroll` | Save a speaker's voice: yours, or with `person_name` a known voice |
+| `GET` | `/api/voice-profiles/people` | Your known voices (people without an account) and their number of samples |
+| `PATCH` | `/api/voice-profiles/people/{id}` | Rename a known voice |
+| `DELETE` | `/api/voice-profiles/people/{id}` | Forget a known voice and its samples |
 
 ### Admin endpoints
 

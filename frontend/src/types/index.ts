@@ -68,6 +68,8 @@ export type SpeakerMatchStatus = 'auto' | 'confirmed' | 'rejected' | 'unmatched'
 export interface SpeakerMatch {
   profile_id?: string | null;
   user_id?: string | null;
+  /** A person without an account, one of the owner's known voices */
+  person_id?: string | null;
   display_name?: string | null;
   distance?: number | null;
   confidence?: number | null;

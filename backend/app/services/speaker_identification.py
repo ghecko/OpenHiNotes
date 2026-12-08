@@ -25,11 +25,12 @@ from typing import Dict, List, Optional, Tuple
 import httpx
 import numpy as np
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from sqlalchemy import select
+from sqlalchemy import delete as sa_delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.user import User
+from app.models.voice_person import VoicePerson
 from app.models.voice_profile import VoiceProfile
 from app.models.transcription_speaker_embedding import TranscriptionSpeakerEmbedding
 from app.schemas.voice_profile import SpeakerMatchResult
@@ -290,11 +291,16 @@ def cosine_distance(a: List[float], b: List[float]) -> float:
 
 async def create_voice_profile(
     db: AsyncSession,
-    user_id: uuid.UUID,
+    user_id: Optional[uuid.UUID],
     embedding: List[float],
     label: str = "My voice",
+    *,
+    person_id: Optional[uuid.UUID] = None,
 ) -> VoiceProfile:
-    """Encrypt and store a voice embedding for a user."""
+    """Encrypt and store a voice embedding, for a user or (``user_id`` None)
+    for a person someone named."""
+    if (user_id is None) == (person_id is None):
+        raise ValueError("A voice profile belongs to a user or to a named person, one of the two")
     ciphertext, nonce, tag = encrypt_embedding(embedding)
 
     if len(embedding) != EXPECTED_EMBEDDING_DIM:
@@ -304,6 +310,7 @@ async def create_voice_profile(
         )
     profile = VoiceProfile(
         user_id=user_id,
+        person_id=person_id,
         label=label,
         encrypted_embedding=ciphertext,
         encryption_nonce=nonce,
@@ -359,6 +366,131 @@ async def delete_all_user_profiles(db: AsyncSession, user_id: uuid.UUID) -> int:
     )
     await db.commit()
     return result.rowcount
+
+
+# ---------------------------------------------------------------------------
+# People without an account
+# ---------------------------------------------------------------------------
+#
+# Someone named in a meeting whose voice the user asked to remember. They
+# belong to that user: nobody else sees them, and their voice is only looked
+# for in the transcriptions that user owns.
+
+PERSON_NAME_MAX = 120
+
+
+def clean_person_name(name: str) -> str:
+    """The name as it is kept: trimmed, inner spaces collapsed. ValueError
+    when nothing is left or it is too long."""
+    cleaned = " ".join((name or "").split())
+    if not cleaned or len(cleaned) > PERSON_NAME_MAX:
+        raise ValueError(f"A name has 1 to {PERSON_NAME_MAX} characters")
+    return cleaned
+
+
+async def _people_of(db: AsyncSession, owner_id: uuid.UUID) -> List[VoicePerson]:
+    result = await db.execute(
+        select(VoicePerson).where(VoicePerson.owner_id == owner_id).order_by(VoicePerson.name)
+    )
+    return list(result.scalars().all())
+
+
+async def get_person(db: AsyncSession, owner_id: uuid.UUID, person_id: uuid.UUID) -> Optional[VoicePerson]:
+    result = await db.execute(
+        select(VoicePerson).where(VoicePerson.id == person_id, VoicePerson.owner_id == owner_id)
+    )
+    return result.scalars().first()
+
+
+async def get_or_create_person(db: AsyncSession, owner_id: uuid.UUID, name: str) -> VoicePerson:
+    """The person ``owner_id`` calls ``name`` (whatever the case), created if
+    new. Not committed: the caller commits it with the voice profile."""
+    cleaned = clean_person_name(name)
+    for person in await _people_of(db, owner_id):
+        if person.name.casefold() == cleaned.casefold():
+            return person
+    person = VoicePerson(owner_id=owner_id, name=cleaned)
+    db.add(person)
+    await db.flush()
+    return person
+
+
+async def list_people(db: AsyncSession, owner_id: uuid.UUID) -> List[Tuple[VoicePerson, int]]:
+    """The people ``owner_id`` named, each with its number of voice samples."""
+    people = await _people_of(db, owner_id)
+    if not people:
+        return []
+    rows = await db.execute(
+        select(VoiceProfile.person_id, func.count(VoiceProfile.id))
+        .where(VoiceProfile.person_id.in_([p.id for p in people]), VoiceProfile.is_active == True)  # noqa: E712
+        .group_by(VoiceProfile.person_id)
+    )
+    counts = {person_id: n for person_id, n in rows.all()}
+    return [(p, counts.get(p.id, 0)) for p in people]
+
+
+async def rename_person(
+    db: AsyncSession, owner_id: uuid.UUID, person_id: uuid.UUID, name: str
+) -> Optional[VoicePerson]:
+    """None when the person is not one of ``owner_id``'s; ValueError when the
+    name is empty, too long or already taken by another of their people."""
+    cleaned = clean_person_name(name)
+    person = await get_person(db, owner_id, person_id)
+    if person is None:
+        return None
+    for other in await _people_of(db, owner_id):
+        if other.id != person.id and other.name.casefold() == cleaned.casefold():
+            raise ValueError(f"You already have a known voice named {other.name}")
+    person.name = cleaned
+    await db.commit()
+    await db.refresh(person)
+    return person
+
+
+async def delete_person(db: AsyncSession, owner_id: uuid.UUID, person_id: uuid.UUID) -> bool:
+    """Forget a person and every voice sample kept for them."""
+    person = await get_person(db, owner_id, person_id)
+    if person is None:
+        return False
+    await db.execute(sa_delete(VoiceProfile).where(VoiceProfile.person_id == person.id))
+    await db.delete(person)
+    await db.commit()
+    return True
+
+
+async def load_people_embeddings(
+    db: AsyncSession, owner_id: uuid.UUID,
+) -> List[Tuple[uuid.UUID, uuid.UUID, str, str, List[float]]]:
+    """Decrypted voices of the people ``owner_id`` named, in the shape of
+    load_all_active_embeddings: (profile_id, person_id, name, label, embedding)."""
+    result = await db.execute(
+        select(VoiceProfile, VoicePerson.name)
+        .join(VoicePerson, VoiceProfile.person_id == VoicePerson.id)
+        .where(VoicePerson.owner_id == owner_id, VoiceProfile.is_active == True)  # noqa: E712
+    )
+    profiles = []
+    for vp, name in result.all():
+        if vp.embedding_model != EXPECTED_EMBEDDING_MODEL or vp.embedding_dim != EXPECTED_EMBEDDING_DIM:
+            continue
+        try:
+            embedding = decrypt_embedding(vp.encrypted_embedding, vp.encryption_nonce, vp.encryption_tag)
+        except Exception as e:
+            logger.error("Failed to decrypt voice profile %s: %s", vp.id, e)
+            continue
+        profiles.append((vp.id, vp.person_id, name, vp.label, embedding))
+    return profiles
+
+
+async def match_threshold(db: AsyncSession) -> float:
+    """Cosine distance under which a voice is taken for a known one: the
+    admin setting, else the environment value."""
+    from app.services.settings_service import get_effective_setting
+
+    try:
+        value = float(await get_effective_setting(db, "speaker_match_threshold"))
+    except (TypeError, ValueError):
+        return settings.speaker_match_threshold
+    return value if 0 < value < 1 else settings.speaker_match_threshold
 
 
 # ---------------------------------------------------------------------------
@@ -421,6 +553,7 @@ async def match_speakers(
     db: AsyncSession,
     speaker_embeddings: Dict[str, Dict],
     threshold: float = 0.3,
+    owner_id: Optional[uuid.UUID] = None,
 ) -> List[SpeakerMatchResult]:
     """Match speaker embeddings from a transcription against all known profiles.
 
@@ -429,6 +562,8 @@ async def match_speakers(
         speaker_embeddings: Dict from VoxHub response, e.g.
             {"SPEAKER_00": {"embedding": [...], "embedding_dim": 512, ...}, ...}
         threshold: Cosine distance threshold. Below this = match.
+        owner_id: Whose transcription this is: the people that user named
+            are looked for too, next to the users of the instance.
 
     Returns:
         List of SpeakerMatchResult for each input speaker.
@@ -443,11 +578,18 @@ async def match_speakers(
 
     # Load all known profiles (decrypted in memory)
     known_profiles = await load_all_active_embeddings(db)
-    if not known_profiles:
+    people = await load_people_embeddings(db, owner_id) if owner_id else []
+    if not known_profiles and not people:
         logger.info("No active voice profiles found for speaker matching")
         return []
 
-    return assign_speakers_to_profiles(speaker_embeddings, known_profiles, threshold)
+    # A person is one more identity in the same one-to-one assignment
+    results = assign_speakers_to_profiles(speaker_embeddings, known_profiles + people, threshold)
+    person_ids = {person_id for _, person_id, _, _, _ in people}
+    for result in results:
+        if result.matched_user_id in person_ids:
+            result.matched_person_id, result.matched_user_id = result.matched_user_id, None
+    return results
 
 
 def assign_speakers_to_profiles(
@@ -530,6 +672,7 @@ async def identify_speakers(
     speakers: Dict[str, str],
     embedding_model: Optional[Dict] = None,
     threshold: Optional[float] = None,
+    owner_id: Optional[uuid.UUID] = None,
 ) -> Tuple[Dict[str, str], Dict[str, Dict]]:
     """Run voice-fingerprint identification for a finished transcription.
 
@@ -538,7 +681,7 @@ async def identify_speakers(
         the user's display name (same behaviour as before);
       * ``speaker_matches`` — per-label metadata the UI shows as
         "auto-identified" badges the user can confirm or reject:
-        ``{"SPEAKER_00": {"profile_id", "user_id", "display_name",
+        ``{"SPEAKER_00": {"profile_id", "user_id" or "person_id", "display_name",
         "distance", "confidence", "status": "auto"}, "SPEAKER_01":
         {"status": "unmatched", "distance": 0.71}}``.
 
@@ -548,7 +691,7 @@ async def identify_speakers(
     nonsense) and a warning is logged.
     """
     if threshold is None:
-        threshold = settings.speaker_match_threshold
+        threshold = await match_threshold(db)
 
     if embedding_model:
         model_id = embedding_model.get("id")
@@ -561,17 +704,18 @@ async def identify_speakers(
             )
             return dict(speakers), {}
 
-    matches = await match_speakers(db, speaker_embeddings, threshold=threshold)
+    matches = await match_speakers(db, speaker_embeddings, threshold=threshold, owner_id=owner_id)
     if not matches:
         return dict(speakers), {}
 
     updated = apply_speaker_matches(speakers, matches)
     info: Dict[str, Dict] = {}
     for m in matches:
-        if m.matched_user_id:
+        if m.matched_user_id or m.matched_person_id:
+            who = {"user_id": str(m.matched_user_id)} if m.matched_user_id else {"person_id": str(m.matched_person_id)}
             info[m.speaker_label] = {
                 "profile_id": str(m.matched_profile_id),
-                "user_id": str(m.matched_user_id),
+                **who,
                 "display_name": m.matched_display_name,
                 "distance": m.distance,
                 "confidence": m.confidence,

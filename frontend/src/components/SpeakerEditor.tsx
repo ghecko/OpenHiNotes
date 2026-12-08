@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Save, GitMerge, UserCheck, Fingerprint, Loader, X } from 'lucide-react';
 import { SpeakerMatch, TranscriptionSegment, User, VoiceSources } from '@/types';
 import { apiClient } from '@/api/client';
+import { voiceProfilesApi } from '@/api/voiceProfiles';
 import { buildSpeakerColorMap, FALLBACK_COLOR } from '@/utils/speakerColors';
 
 interface SpeakerEditorProps {
@@ -14,15 +15,18 @@ interface SpeakerEditorProps {
   speakerMatches?: Record<string, SpeakerMatch> | null;
   /** What each speaker can be enrolled from; undefined hides the enrol UI */
   voiceSources?: VoiceSources | null;
-  /** Save a speaker as a voice profile. userId null = current user. */
-  onEnroll?: (speakerLabel: string, userId: string | null, profileLabel: string) => Promise<void>;
+  /** Save a speaker's voice: a user's (userId null = the current one), or
+   *  with personName the voice of someone who has no account. */
+  onEnroll?: (speakerLabel: string, userId: string | null, profileLabel: string, personName?: string) => Promise<void>;
   /** Admins may enrol a voice for another user */
   canEnrollOthers?: boolean;
+  /** Display name of the current user: a speaker carrying it is "me" */
+  selfName?: string;
   isLoading?: boolean;
 }
 
 export function SpeakerEditor({
-  speakers, segments, onSave, onMerge, speakerMatches, voiceSources, onEnroll, canEnrollOthers = false, isLoading = false,
+  speakers, segments, onSave, onMerge, speakerMatches, voiceSources, onEnroll, canEnrollOthers = false, selfName = '', isLoading = false,
 }: SpeakerEditorProps) {
   const [editedSpeakers, setEditedSpeakers] = useState<Record<string, string>>(speakers);
   const [mergeTarget, setMergeTarget] = useState<Record<string, string>>({});
@@ -31,6 +35,9 @@ export function SpeakerEditor({
   const [enrolling, setEnrolling] = useState<string | null>(null);      // speaker label with the form open
   const [enrollTarget, setEnrollTarget] = useState<User | null>(null);  // null = me
   const [enrollLabel, setEnrollLabel] = useState('');
+  const [enrollWho, setEnrollWho] = useState<'user' | 'person'>('user');  // a user of the instance, or someone without an account
+  const [personName, setPersonName] = useState('');
+  const [knownPeople, setKnownPeople] = useState<string[]>([]);
   const [userQuery, setUserQuery] = useState('');
   const [userResults, setUserResults] = useState<User[]>([]);
   const [enrollBusy, setEnrollBusy] = useState(false);
@@ -59,15 +66,34 @@ export function SpeakerEditor({
     setUserResults([]);
     setEnrollError(null);
     const current = editedSpeakers[speaker] || speakers[speaker];
-    setEnrollLabel(current && current !== speaker ? `From meeting: ${current}` : 'From meeting');
+    const named = !!current && current !== speaker;
+    setEnrollLabel(named ? `From meeting: ${current}` : 'From meeting');
+    // A speaker that carries a name which is not mine is someone to remember
+    const mine = !named || !!speakerMatches?.[speaker]?.user_id
+      || (!!selfName && current.trim().toLowerCase() === selfName.trim().toLowerCase());
+    setEnrollWho(mine ? 'user' : 'person');
+    setPersonName(named ? current : '');
+    voiceProfilesApi.listPeople().then((people) => setKnownPeople(people.map((p) => p.name))).catch(() => setKnownPeople([]));
   };
 
   const submitEnroll = async () => {
     if (!enrolling || !onEnroll) return;
+    const name = personName.trim();
+    if (enrollWho === 'person' && !name) {
+      setEnrollError('Give this person a name');
+      return;
+    }
     setEnrollBusy(true);
     setEnrollError(null);
     try {
-      await onEnroll(enrolling, enrollTarget ? enrollTarget.id : null, enrollLabel.trim() || 'From meeting');
+      if (enrollWho === 'person') {
+        await onEnroll(enrolling, null, enrollLabel.trim() || 'From meeting', name);
+        // The speaker now carries that name: saving the list must not put the old one back
+        const speaker = enrolling;
+        setEditedSpeakers((prev) => ({ ...prev, [speaker]: name }));
+      } else {
+        await onEnroll(enrolling, enrollTarget ? enrollTarget.id : null, enrollLabel.trim() || 'From meeting');
+      }
       setEnrolling(null);
     } catch (e: any) {
       setEnrollError(e?.message || 'Failed to save the voice profile');
@@ -116,7 +142,7 @@ export function SpeakerEditor({
                 <span className="inline-block w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: color.border }} />
                 {speaker}
                 <span className="text-xs text-gray-400">{segmentCount(speaker)} segments</span>
-                {match?.user_id && match.status !== 'rejected' && (
+                {(match?.user_id || match?.person_id) && match.status !== 'rejected' && (
                   <span
                     className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-violet-100 dark:bg-violet-900/50 text-violet-800 dark:text-violet-200"
                     title={`Voice matched to ${match.display_name}${match.confidence != null ? ` (${Math.round(match.confidence * 100)}%)` : ''}`}
@@ -192,7 +218,7 @@ export function SpeakerEditor({
                       }
                     >
                       <Fingerprint className="w-3.5 h-3.5" />
-                      Save as voice profile
+                      Remember this voice
                       <span className="text-[10px] opacity-70">
                         {source === 'stored' ? '· retained embedding' : source === 'audio' ? '· from audio' : '· unavailable'}
                       </span>
@@ -203,7 +229,7 @@ export function SpeakerEditor({
                   <div className="rounded-lg border border-violet-200 dark:border-violet-800 bg-violet-50/60 dark:bg-violet-900/20 p-3 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-medium text-violet-800 dark:text-violet-200 inline-flex items-center gap-1">
-                        <Fingerprint className="w-3.5 h-3.5" /> Save {speakers[speaker] || speaker} as a voice profile
+                        <Fingerprint className="w-3.5 h-3.5" /> Remember the voice of {editedSpeakers[speaker] || speakers[speaker] || speaker}
                       </span>
                       <button type="button" onClick={() => setEnrolling(null)} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
                         <X className="w-3.5 h-3.5" />
@@ -212,7 +238,38 @@ export function SpeakerEditor({
                     <div className="flex flex-col sm:flex-row gap-2">
                       <div className="flex-1">
                         <label className="block text-[11px] text-gray-500 dark:text-gray-400 mb-1">Whose voice is this?</label>
-                        {canEnrollOthers ? (
+                        <div className="inline-flex mb-1.5 rounded border border-gray-300 dark:border-gray-600 overflow-hidden text-xs" role="group">
+                          {(['person', 'user'] as const).map((who) => (
+                            <button
+                              key={who}
+                              type="button"
+                              data-testid={`enroll-who-${who}`}
+                              onClick={() => { setEnrollWho(who); setEnrollError(null); }}
+                              className={`px-2 py-1 ${enrollWho === who
+                                ? 'bg-violet-600 text-white'
+                                : 'bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-violet-50 dark:hover:bg-violet-900/40'}`}
+                            >
+                              {who === 'person' ? 'Someone without an account' : canEnrollOthers ? 'Me or a user' : 'Me'}
+                            </button>
+                          ))}
+                        </div>
+                        {enrollWho === 'person' ? (
+                          <>
+                            <input
+                              type="text"
+                              list="known-voices-names"
+                              data-testid="enroll-person-name"
+                              value={personName}
+                              maxLength={120}
+                              onChange={(e) => setPersonName(e.target.value)}
+                              placeholder="Their name"
+                              className="w-full px-2 py-1.5 text-sm rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                            />
+                            <datalist id="known-voices-names">
+                              {knownPeople.map((n) => <option key={n} value={n} />)}
+                            </datalist>
+                          </>
+                        ) : canEnrollOthers ? (
                           enrollTarget ? (
                             <div className="flex items-center gap-2 text-sm px-2 py-1.5 rounded bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600">
                               <span className="flex-1 truncate text-gray-900 dark:text-white">{enrollTarget.display_name || enrollTarget.email}</span>
@@ -267,6 +324,13 @@ export function SpeakerEditor({
                         : 'This speaker\'s segments are cut out of the stored audio and sent to VoxHub once; nothing else is kept.'}
                       {' '}Only save a voice with that person&apos;s consent.
                     </p>
+                    {enrollWho === 'person' && (
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                        {knownPeople.some((n) => n.toLowerCase() === personName.trim().toLowerCase())
+                          ? 'You already know this voice: this adds one more sample to it.'
+                          : 'Kept as one of your known voices: recognised in your next recordings, and visible to you only. You can rename or forget it in Settings.'}
+                      </p>
+                    )}
                     {enrollError && <p className="text-xs text-red-600 dark:text-red-400">{enrollError}</p>}
                     <div className="flex justify-end gap-2">
                       <button type="button" onClick={() => setEnrolling(null)} className="text-xs px-3 py-1.5 rounded text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700">

@@ -14,7 +14,7 @@ class VoiceProfileCreate(BaseModel):
 class VoiceProfileResponse(BaseModel):
     """Schema for voice profile response (never exposes the raw embedding)."""
     id: uuid.UUID
-    user_id: uuid.UUID
+    user_id: Optional[uuid.UUID] = None
     label: str
     embedding_dim: int
     embedding_model: str = "pyannote/embedding"
@@ -36,7 +36,21 @@ class SpeakerMatchResult(BaseModel):
     """Result of matching a speaker embedding against known profiles."""
     speaker_label: str          # Original label, e.g. "SPEAKER_00"
     matched_user_id: Optional[uuid.UUID] = None
+    # A person without an account, named by the owner of the transcription
+    matched_person_id: Optional[uuid.UUID] = None
     matched_display_name: Optional[str] = None
     matched_profile_id: Optional[uuid.UUID] = None
     confidence: Optional[float] = None  # 1.0 - cosine_distance (higher = better)
     distance: Optional[float] = None    # Raw cosine distance
+
+
+class VoicePersonResponse(BaseModel):
+    """A person the current user named, and how many voice samples they have."""
+    id: uuid.UUID
+    name: str
+    samples: int
+    created_at: datetime
+
+
+class VoicePersonUpdate(BaseModel):
+    name: str

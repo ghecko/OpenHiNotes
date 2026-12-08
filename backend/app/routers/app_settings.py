@@ -24,6 +24,10 @@ CONFIGURABLE_KEYS = {
         "description": "Keep the (encrypted) voice embedding of every diarized speaker with its transcription, so a speaker can later be saved as a voice profile without the audio",
         "default_from_env": "",
     },
+    "speaker_match_threshold": {
+        "description": "How close a voice must be to a known one to be recognised (cosine distance, 0.05 to 0.9; lower = stricter). Empty = 0.3",
+        "default_from_env": "speaker_match_threshold",
+    },
     "api_keys_enabled": {
         "description": "Let users create API keys for apps outside the browser (desktop dictation). Keys only work on the routes that accept them; turning this off refuses every existing key",
         "default_from_env": "",
@@ -140,6 +144,12 @@ def _validate_setting(key: str, value: str) -> None:
                 raise ValueError
         except ValueError:
             raise HTTPException(status_code=400, detail=f"{key} must be a positive number of seconds")
+    if key == "speaker_match_threshold":
+        try:
+            if not 0.05 <= float(v) <= 0.9:
+                raise ValueError
+        except ValueError:
+            raise HTTPException(status_code=400, detail="speaker_match_threshold must be a number between 0.05 and 0.9")
     if key == "llm_summary_concurrency":
         try:
             if not 1 <= int(v) <= 8:
@@ -171,7 +181,10 @@ class SettingsResponse(BaseModel):
 def _get_env_default(key: str) -> str:
     """Get the environment variable default for a setting."""
     env_attr = CONFIGURABLE_KEYS.get(key, {}).get("default_from_env", key)
-    return getattr(env_settings, env_attr, "")
+    value = getattr(env_settings, env_attr, "")
+    # A setting is text here, whatever its type in the environment (a number
+    # there must not break the list of settings)
+    return value if isinstance(value, str) else "" if value is None else str(value)
 
 
 @router.get("", response_model=SettingsResponse)
