@@ -69,6 +69,8 @@ export interface AudioLocationContext {
   known: KnownDevice[];
   /** File names per known device (serial -> names), as last seen. */
   knownFiles: Map<string, Set<string>>;
+  /** Files of the other HiDocks that are connected, by serial (lists read so far). */
+  connected?: Map<string, Set<string>>;
 }
 
 type Located = Pick<
@@ -82,6 +84,11 @@ export function locateAudio(t: Located, ctx: AudioLocationContext): AudioLocatio
   const name = t.original_filename;
   const here = () => deviceLabel(listSerial!, known.find((d) => d.serial === listSerial)?.model, known);
   if (listSerial && fileNames.has(name)) return { kind: 'on_device', device: here() };
+  // On another HiDock that is connected too: just as reachable
+  const labelOf = (serial: string) => deviceLabel(serial, known.find((d) => d.serial === serial)?.model, known);
+  for (const [serial, names] of ctx.connected ?? []) {
+    if (names.has(name)) return { kind: 'on_device', device: labelOf(serial) };
+  }
 
   const origin = t.source_device_serial || null;
   const kind: SourceKind | null = t.source_kind ?? (origin ? 'device' : null);
@@ -94,6 +101,8 @@ export function locateAudio(t: Located, ctx: AudioLocationContext): AudioLocatio
   }
 
   if (listSerial && origin === listSerial) return { kind: 'orphan', device: here() };
+  // It came from another connected HiDock, whose list no longer has it
+  if (origin && ctx.connected?.has(origin)) return { kind: 'orphan', device: labelOf(origin) };
 
   if (origin) {
     const from = known.find((d) => d.serial === origin);

@@ -13,8 +13,8 @@ import { collectionsApi } from '@/api/collections';
 import { settingsApi } from '@/api/settings';
 import { useAppStore } from '@/store/useAppStore';
 import { useDeviceConnection } from '@/hooks/useDeviceConnection';
-import { useAudioLocator } from '@/hooks/useDeviceFiles';
-import { deviceService } from '@/services/deviceService';
+import { findOnConnectedDevices, holderOf, RecordingHolder, useAudioLocator } from '@/hooks/useDeviceFiles';
+import { deviceManager, deviceService } from '@/services/deviceService';
 import {
   Transcription, Summary, SummaryTemplate, Collection, VoiceSources,
   LlmFeatures, ReasoningLevel, ACTIVE_SUMMARY_STATUSES,
@@ -260,6 +260,7 @@ export function TranscriptionDetail() {
   // Audio playback
   const recordings = useAppStore((s) => s.recordings);
   const { downloadRecording, device } = useDeviceConnection();
+  const connectedIds = useAppStore((s) => s.devices.map((d) => d.id).join(','));
   const { locate: locateSource } = useAudioLocator();
   const audioRef = useRef<HTMLAudioElement>(null);
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
@@ -274,6 +275,8 @@ export function TranscriptionDetail() {
   // useEffect below for the state machine.
   type DeviceLookupState = 'idle' | 'checking' | 'found' | 'not_found';
   const [deviceLookupState, setDeviceLookupState] = useState<DeviceLookupState>('idle');
+  // The connected HiDock that holds the source recording: the one shown or another one
+  const [audioHolder, setAudioHolder] = useState<RecordingHolder | null>(null);
   // "Save audio on server" (re-attach audio after a keep_audio=off transcription)
   const [keepAudioEnabled, setKeepAudioEnabled] = useState(true);
   const [isSavingAudio, setIsSavingAudio] = useState(false);
@@ -605,6 +608,7 @@ export function TranscriptionDetail() {
   // Find the matching device recording for this transcription
   const sourceRecording = transcription
     ? recordings.find((r) => r.fileName === transcription.original_filename)
+      ?? (audioHolder?.recording.fileName === transcription.original_filename ? audioHolder.recording : undefined)
     : undefined;
 
   // Combined transcriptions are merged from several recordings and have no
@@ -625,7 +629,9 @@ export function TranscriptionDetail() {
       ? `Source recording is on ${sourceLocation.device}. Connect that device to load the audio`
       : sourceLocation?.kind === 'orphan' && sourceLocation.device
         ? `Source recording is no longer on ${sourceLocation.device}`
-        : 'Source recording not found on device');
+        : connectedIds.includes(',')
+          ? 'Source recording not found on the connected devices'
+          : 'Source recording not found on device');
 
   // Seed audioDuration from server-side transcription metadata as soon as
   // transcription is loaded. This is the load-bearing fallback for audio
@@ -642,9 +648,10 @@ export function TranscriptionDetail() {
   // Check blob cache on mount / when recording is found
   useEffect(() => {
     if (!transcription) return;
-    const cached = deviceService.getCachedBlob(transcription.original_filename);
+    const holder = audioHolder && deviceManager.service(audioHolder.deviceId);
+    const cached = (holder || deviceService).getCachedBlob(transcription.original_filename);
     if (cached) setAudioBlob(cached);
-  }, [transcription?.original_filename]);
+  }, [transcription?.original_filename, audioHolder]);
 
   // Resolve where the audio for this transcription is reachable from.
   // Priority order:
@@ -680,29 +687,27 @@ export function TranscriptionDetail() {
       setDeviceLookupState('idle');
       return;
     }
-    const currentRecordings = useAppStore.getState().recordings;
-    const known = currentRecordings.some(
-      (r) => r.fileName === transcription.original_filename,
-    );
+    // Every connected HiDock is looked at, not only the one shown. The lists
+    // already read answer at once; the others are read from their device.
+    const name = transcription.original_filename;
+    const known = holderOf(name);
     if (known) {
+      setAudioHolder(known);
       setDeviceLookupState('found');
       return;
     }
+
     let cancelled = false;
     setDeviceLookupState('checking');
-    deviceService
-      .getFileList()
-      .then((recs) => {
+    findOnConnectedDevices(name)
+      .then((hit) => {
         if (cancelled) return;
-        useAppStore.getState().setRecordings(recs);
-        const found = recs.some(
-          (r) => r.fileName === transcription.original_filename,
-        );
-        setDeviceLookupState(found ? 'found' : 'not_found');
+        setAudioHolder(hit);
+        setDeviceLookupState(hit ? 'found' : 'not_found');
       })
       .catch((err) => {
         if (cancelled) return;
-        console.warn('[OpenHiNotes] Failed to refresh device file list:', err);
+        console.warn('[OpenHiNotes] Failed to look for the recording on the devices:', err);
         setDeviceLookupState('not_found');
       });
     return () => {
@@ -714,6 +719,7 @@ export function TranscriptionDetail() {
     transcription?.keep_audio,
     transcription?.combined_sources,
     device?.connected,
+    connectedIds,
   ]);
 
   // Create / revoke object URL from blob
@@ -750,35 +756,35 @@ export function TranscriptionDetail() {
     onProgress: (pct: number) => void,
   ): Promise<Blob | null> => {
     if (!transcription) return null;
-    const cached = deviceService.getCachedBlob(transcription.original_filename);
-    if (cached) return cached;
-
-    // Use the already-known sourceRecording, or re-fetch the list from the
-    // device if recordings haven't been loaded yet (e.g. after a page refresh).
-    let rec = sourceRecording;
-    if (!rec && deviceService.isConnected()) {
+    // The recording is on one of the connected HiDocks: the one the lookup
+    // found, or whichever has it now (lists not read yet are read first)
+    let holder = holderOf(transcription.original_filename) ?? audioHolder;
+    if (!holder) {
       try {
-        const freshRecs = await deviceService.getFileList();
-        rec = freshRecs.find((r) => r.fileName === transcription.original_filename);
+        holder = await findOnConnectedDevices(transcription.original_filename);
       } catch (e) {
         console.warn('[OpenHiNotes] Could not refresh recording list:', e);
       }
     }
+    const service = (holder && deviceManager.service(holder.deviceId)) || deviceService;
+    const cached = service.getCachedBlob(transcription.original_filename);
+    if (cached) return cached;
 
+    const rec = holder?.recording;
     if (!rec) {
       console.error('[OpenHiNotes] Recording not found on device:', transcription.original_filename);
       return null;
     }
-
     const blob = await downloadRecording(
       rec.fileName,
       rec.size,
       (pct) => onProgress(Math.round(pct)),
       rec.fileVersion,
+      holder?.deviceId,
     );
-    if (blob) deviceService.setCachedBlob(rec.fileName, blob);
+    if (blob) service.setCachedBlob(rec.fileName, blob);
     return blob ?? null;
-  }, [sourceRecording, transcription, downloadRecording]);
+  }, [audioHolder, transcription, downloadRecording]);
 
   const handleLoadAudio = useCallback(async () => {
     if (!transcription) return;
