@@ -435,16 +435,14 @@ async def run(transcription_id: uuid.UUID) -> None:
 
     record.update(started_at=_now(), terms=len(terms), chunks=len(groups), chunks_done=0, error=None)
     await _save(transcription_id, record)
-    reasoning = dictation.quiet_reasoning(cfg["reasoning_control"])
     started, failed, in_a_row, model, reason = time.monotonic(), 0, 0, None, None
 
     for position, group in enumerate(groups):
         lines = [(i, sent[i].strip()) for i in group]
         try:
             async with asyncio.timeout(CHUNK_TIMEOUT):
-                result = await LLMService.complete(
-                    build_messages(lines, terms), temperature=0, max_tokens=MAX_TOKENS,
-                    reasoning_level=reasoning, cfg=cfg,
+                result = await dictation.complete_lookup(
+                    build_messages(lines, terms), max_tokens=MAX_TOKENS, cfg=cfg,
                 )
             vocabulary, suggestions = parse_answer(result.content)
             model, in_a_row = result.model, 0

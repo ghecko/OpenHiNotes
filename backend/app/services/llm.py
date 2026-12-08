@@ -251,6 +251,12 @@ class LLMError(Exception):
     """An LLM call failed; the message is meant for the end user."""
 
 
+class LLMOutputLimit(LLMError):
+    """The model reached its output token limit before it wrote any answer:
+    the limit went into its reasoning. A caller that set ``max_tokens``
+    itself can ask again without it."""
+
+
 @dataclass
 class LLMProgress:
     phase: str
@@ -499,7 +505,7 @@ class LLMService:
         warning = None
         if not answer:
             if finish == "length":
-                raise LLMError(
+                raise LLMOutputLimit(
                     "The model hit its output token limit while thinking and produced no answer. "
                     "Lower the thinking level, or raise the server's max tokens."
                 )
@@ -571,7 +577,7 @@ class LLMService:
                 finish = state["finish"]
                 if not answer:
                     if finish == "length":
-                        raise LLMError(
+                        raise LLMOutputLimit(
                             "The model hit its output token limit while thinking and produced "
                             "no answer. Lower the thinking level, or raise the server's max tokens."
                         )

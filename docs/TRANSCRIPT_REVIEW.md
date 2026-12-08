@@ -32,6 +32,12 @@ An admin turns it on in **Administration → Features → Review with AI**. It i
 off by default: each review is language model time (one call for about four
 minutes of speech, with the model configured in **API Settings**).
 
+With a model that reasons before it answers, set **Thinking control** in
+**API Settings** (LLM generation): the review then asks for as little
+thinking as that control allows, none if it can. Without it the model thinks
+for every call. The review still works, it asks again without its own token
+limit when the model spends it on reasoning, but it takes much longer.
+
 Then, for anyone who can edit a transcription:
 
 - when asking for a transcription, tick **Review with AI after

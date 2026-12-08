@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.glossary import GlossaryTerm
 from app.services import glossary
-from app.services.llm import LLMError, LLMService, reasoning_levels_for
+from app.services.llm import LLMError, LLMOutputLimit, LLMResult, LLMService, reasoning_levels_for
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +34,8 @@ logger = logging.getLogger(__name__)
 MAX_TEXT_CHARS = 20000
 # Someone is waiting for the answer with their text half delivered
 TIMEOUT_SECONDS = 30.0
-# Room for the list of corrections, and for a model that cannot be told not
-# to think first
+# Room for the list of corrections. The limit counts the reasoning too: see
+# complete_lookup for the models that think whatever they are asked
 MAX_TOKENS = 1500
 # A misheard term is a few words, not a sentence
 MAX_HEARD_WORDS = 8
@@ -170,6 +170,41 @@ def quiet_reasoning(control: str) -> Optional[str]:
     return None
 
 
+# Models seen to spend a limit of ours on their reasoning (by server, name
+# and reasoning control): they are asked without one, until the next restart
+_THINKS_ANYWAY: set = set()
+
+
+async def complete_lookup(messages: list, *, max_tokens: int, cfg: dict) -> LLMResult:
+    """One LLM call for a lookup: the least thinking the configured model can
+    be asked for, and no more than ``max_tokens`` of answer.
+
+    ``max_tokens`` counts the reasoning as well. A model that thinks whatever
+    it is asked spends the whole limit before it writes a word: the call is
+    then made again without a limit of ours (the server's own still applies),
+    and that model is not given one again. The caller's timeout covers both
+    calls.
+    """
+    reasoning = quiet_reasoning(cfg["reasoning_control"])
+    model = (cfg["llm_api_url"], cfg["llm_model"], cfg["reasoning_control"])
+    if model not in _THINKS_ANYWAY:
+        try:
+            return await LLMService.complete(
+                messages, temperature=0, max_tokens=max_tokens, reasoning_level=reasoning, cfg=cfg,
+            )
+        except LLMOutputLimit:
+            _THINKS_ANYWAY.add(model)
+            logger.warning(
+                "%s spent a limit of %d tokens on its reasoning; it is asked again, and from now on, "
+                "without a limit. If its thinking can be turned off, set 'Thinking control' "
+                "in the admin API settings: lookups then ask for none.",
+                cfg["llm_model"], max_tokens,
+            )
+    return await LLMService.complete(
+        messages, temperature=0, max_tokens=None, reasoning_level=reasoning, cfg=cfg,
+    )
+
+
 async def correct(db: AsyncSession, user_id: uuid.UUID, text: str) -> Correction:
     """``text`` with the vocabulary of ``user_id`` restored.
 
@@ -183,13 +218,7 @@ async def correct(db: AsyncSession, user_id: uuid.UUID, text: str) -> Correction
     cfg = await LLMService.resolve_settings(db)
     try:
         async with asyncio.timeout(TIMEOUT_SECONDS):
-            result = await LLMService.complete(
-                build_messages(text, terms),
-                temperature=0,
-                max_tokens=MAX_TOKENS,
-                reasoning_level=quiet_reasoning(cfg["reasoning_control"]),
-                cfg=cfg,
-            )
+            result = await complete_lookup(build_messages(text, terms), max_tokens=MAX_TOKENS, cfg=cfg)
     except TimeoutError:
         raise LLMError(f"The LLM took more than {TIMEOUT_SECONDS:.0f} s to check the text.")
     try:

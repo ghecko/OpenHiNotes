@@ -14,8 +14,8 @@ from app.models.glossary import GlossaryTerm  # noqa: E402
 from app.models.summary import Summary  # noqa: E402
 from app.models.template import SummaryTemplate  # noqa: E402
 from app.models.transcription import Transcription, TranscriptionStatus  # noqa: E402
-from app.services import transcript_review as review  # noqa: E402
-from app.services.llm import LLMError, LLMResult, LLMService  # noqa: E402
+from app.services import dictation, transcript_review as review  # noqa: E402
+from app.services.llm import LLMError, LLMOutputLimit, LLMResult, LLMService  # noqa: E402
 from test_api_keys import env  # noqa: E402,F401  (the app, its users and their sessions)
 
 
@@ -378,6 +378,33 @@ def test_a_long_transcript_is_reviewed_part_by_part_and_a_bad_part_is_only_skipp
     assert t["review_status"] == "completed" and "1 of 3 parts" in t["review"]["error"]
     assert t["segments"][0]["text"].endswith("Kestrel") and t["segments"][2]["text"].endswith("Kestrel")
     assert t["review"]["corrections"][0]["segments"] == [0, 2]
+
+
+def test_a_model_that_thinks_whatever_it_is_asked_still_reviews(env):
+    long = ("word " * 900).strip()
+    _switch(env)
+    _vocabulary(env, "alice", "Kestrel")
+    env.monkeypatch.setattr(dictation, "_THINKS_ANYWAY", set())
+    tid = _transcript(env, "alice", long + " Kestral", long + " Kestral")
+    limits = []
+
+    async def thinks_first(messages, **kwargs):
+        limits.append(kwargs.get("max_tokens"))
+        if kwargs.get("max_tokens"):
+            raise LLMOutputLimit("The model hit its output token limit while thinking and produced no answer.")
+        line = 0 if len(limits) <= 2 else 1
+        return LLMResult(content=json.dumps({"vocabulary": [{"line": line, "from": "Kestral", "to": "Kestrel"}]}),
+                         reasoning="...", model="test-model", elapsed=0.4)
+
+    env.monkeypatch.setattr(LLMService, "complete", staticmethod(thinks_first))
+    assert env.client.post(f"/api/transcriptions/{tid}/review", headers=env.session("alice")).status_code == 202
+    _run(env, tid)
+    t = _get(env, "alice", tid)
+    # The first part is asked twice (with our limit, then without); the second only without
+    assert limits == [review.MAX_TOKENS, None, None]
+    assert t["review_status"] == "completed" and t["review"]["error"] is None
+    assert t["review"]["chunks"] == 2 and t["review"]["chunks_done"] == 2
+    assert all(s["text"].endswith("Kestrel") for s in t["segments"])
 
 
 def test_the_automatic_summary_waits_for_the_review(env):
