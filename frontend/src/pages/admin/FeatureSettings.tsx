@@ -21,6 +21,8 @@ export function FeatureSettings({ embedded }: { embedded?: boolean }) {
   const [savingRetention, setSavingRetention] = useState(false);
   const [retainedCount, setRetainedCount] = useState<number | null>(null);
   const [purging, setPurging] = useState(false);
+  const [matchThreshold, setMatchThreshold] = useState('0.3');
+  const [savingThreshold, setSavingThreshold] = useState(false);
 
   // Groups
   const [allowUserGroupCreation, setAllowUserGroupCreation] = useState(false);
@@ -56,6 +58,8 @@ export function FeatureSettings({ embedded }: { embedded?: boolean }) {
       setVoiceFingerprintingEnabled(setting?.value?.toLowerCase() === 'true');
       const retention = data.find((s) => s.key === 'speaker_embedding_retention_enabled');
       setRetentionEnabled(retention?.value?.toLowerCase() === 'true');
+      const threshold = data.find((s) => s.key === 'speaker_match_threshold');
+      if (threshold?.value) setMatchThreshold(String(threshold.value));
       const apiKeys = data.find((s) => s.key === 'api_keys_enabled');
       setApiKeysEnabled(apiKeys?.value?.toLowerCase() === 'true');
       const review = data.find((s) => s.key === 'transcript_review_enabled');
@@ -87,6 +91,23 @@ export function FeatureSettings({ embedded }: { embedded?: boolean }) {
       setMessage({ type: 'error', text: 'Failed to update retention setting' });
     } finally {
       setSavingRetention(false);
+    }
+  };
+
+  const handleSaveThreshold = async () => {
+    const value = Number(matchThreshold);
+    if (!Number.isFinite(value) || value < 0.05 || value > 0.9) {
+      setMessage({ type: 'error', text: 'The voice match threshold is a number between 0.05 and 0.9' });
+      return;
+    }
+    setSavingThreshold(true);
+    try {
+      await settingsApi.updateSetting('speaker_match_threshold', String(value));
+      setMessage({ type: 'success', text: `Voice match threshold set to ${value}. It applies to the next transcriptions.` });
+    } catch {
+      setMessage({ type: 'error', text: 'Failed to update the voice match threshold' });
+    } finally {
+      setSavingThreshold(false);
     }
   };
 
@@ -313,6 +334,36 @@ export function FeatureSettings({ embedded }: { embedded?: boolean }) {
             onClick={handleToggleRetention}
             disabled={savingRetention || !voiceFingerprintingEnabled}
           />
+        </div>
+        <div className="mt-5 pt-5 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium text-gray-900 dark:text-white">Voice match threshold</p>
+            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+              How close a voice must be to a known one to be recognised: a distance between 0.05 and 0.9, 0.3 by
+              default. Raise it when known voices are missed, lower it when strangers are given a name.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 flex-shrink-0">
+            <input
+              type="number"
+              min={0.05}
+              max={0.9}
+              step={0.01}
+              data-testid="match-threshold"
+              value={matchThreshold}
+              onChange={(e) => setMatchThreshold(e.target.value)}
+              disabled={!voiceFingerprintingEnabled}
+              className="w-20 px-2 py-1.5 text-sm rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 disabled:opacity-50"
+            />
+            <button
+              type="button"
+              onClick={handleSaveThreshold}
+              disabled={savingThreshold || !voiceFingerprintingEnabled}
+              className="px-3 py-1.5 text-sm rounded bg-primary-600 hover:bg-primary-700 text-white disabled:opacity-50"
+            >
+              Save
+            </button>
+          </div>
         </div>
       </div>
 

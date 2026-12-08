@@ -436,6 +436,7 @@ class TranscriptionQueue:
                             parsed["speakers"], speaker_matches = await identify_speakers(
                                 db, speaker_embeddings, parsed["speakers"],
                                 embedding_model=parsed.get("speaker_embedding_model"),
+                                owner_id=user_id,
                             )
                     except Exception as e:
                         logger.warning("Speaker identification failed (non-fatal): %s", e)

@@ -4,6 +4,7 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { authApi } from '@/api/auth';
 import { Save, Loader, Fingerprint, Lock, CheckCircle, AlertCircle, Bell, BookA } from 'lucide-react';
 import { VoiceProfileManager } from '@/components/VoiceProfileManager';
+import { KnownVoices } from '@/components/KnownVoices';
 import { VocabularyEditor } from '@/components/VocabularyEditor';
 import { ApiKeysCard } from '@/components/ApiKeysCard';
 import { settingsApi } from '@/api/settings';
@@ -440,6 +441,9 @@ export function Settings() {
               Voice Fingerprinting
             </h2>
             <VoiceProfileManager />
+            <div className="mt-6 pt-5 border-t border-gray-200 dark:border-gray-700">
+              <KnownVoices />
+            </div>
           </div>
         )}
 

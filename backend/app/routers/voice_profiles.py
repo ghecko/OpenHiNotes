@@ -38,7 +38,10 @@ from app.schemas.voice_profile import (
     VoiceProfileListResponse,
     VoiceProfileResponse,
     SpeakerMatchResult,
+    VoicePersonResponse,
+    VoicePersonUpdate,
 )
+from app.models.voice_person import VoicePerson
 from app.models.voice_profile import VoiceProfile
 from app.services import speaker_identification as si
 
@@ -175,6 +178,57 @@ async def delete_all_my_profiles(
 # Admin endpoints
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Known voices: people the current user named, who have no account
+# ---------------------------------------------------------------------------
+#
+# A voice gets in from a transcription (POST /transcriptions/{id}/speakers/
+# {label}/enroll with person_name). Here the user sees whose voices they
+# keep, renames them and forgets them.
+
+
+@router.get("/people", response_model=list[VoicePersonResponse])
+async def list_my_people(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """The people the current user named, with their number of voice samples."""
+    return [
+        VoicePersonResponse(id=p.id, name=p.name, samples=n, created_at=p.created_at)
+        for p, n in await si.list_people(db, current_user.id)
+    ]
+
+
+@router.patch("/people/{person_id}", response_model=VoicePersonResponse)
+async def rename_my_person(
+    person_id: uuid.UUID,
+    body: VoicePersonUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Rename a known voice. Transcriptions already made keep the old name."""
+    try:
+        person = await si.rename_person(db, current_user.id, person_id, body.name)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    if person is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Known voice not found")
+    samples = next((n for p, n in await si.list_people(db, current_user.id) if p.id == person.id), 0)
+    return VoicePersonResponse(id=person.id, name=person.name, samples=samples, created_at=person.created_at)
+
+
+@router.delete("/people/{person_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def forget_my_person(
+    person_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Forget a person and every voice sample kept for them. Their name stays
+    on the transcriptions where it was written."""
+    if not await si.delete_person(db, current_user.id, person_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Known voice not found")
+
+
 @router.get("/admin/user/{user_id}", response_model=VoiceProfileListResponse)
 async def admin_list_user_profiles(
     user_id: uuid.UUID,
@@ -242,6 +296,8 @@ async def admin_purge_all_profiles(
     """
     from sqlalchemy import delete as sa_delete
     result = await db.execute(sa_delete(VoiceProfile))
+    # The people users named go with their voices
+    await db.execute(sa_delete(VoicePerson))
     await db.commit()
     import logging
     logging.getLogger(__name__).info(

@@ -215,14 +215,22 @@ export const transcriptionsApi = {
     return apiClient.get<VoiceSources>(`/transcriptions/${id}/speakers/voice-sources`);
   },
 
-  /** Save one speaker of the transcription as a voice profile (self, or another user for admins). */
+  /**
+   * Save one speaker of the transcription as a voice profile: the current
+   * user's, another user's (admins), or with `personName` the voice of
+   * someone who has no account, kept as one of the caller's known voices.
+   */
   async enrollSpeaker(
     id: string,
     speakerLabel: string,
-    options: { userId?: string | null; label?: string } = {},
-  ): Promise<{ profile_id: string; user_id: string; label: string; source: 'stored' | 'audio' }> {
+    options: { userId?: string | null; personName?: string | null; label?: string } = {},
+  ): Promise<{
+    profile_id: string; user_id: string | null; person_id: string | null; person_name: string | null;
+    label: string; source: 'stored' | 'audio';
+  }> {
     return apiClient.post(`/transcriptions/${id}/speakers/${encodeURIComponent(speakerLabel)}/enroll`, {
       user_id: options.userId ?? null,
+      person_name: options.personName ?? null,
       label: options.label ?? null,
     });
   },

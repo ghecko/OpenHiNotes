@@ -1,18 +1,20 @@
 """Voice profile model for speaker voice fingerprinting.
 
-Each user can record one or more voice samples. The resulting embedding
-(a 512-dimensional float vector from pyannote/embedding) is encrypted
-at rest using AES-256-GCM to protect biometric data per GDPR requirements.
+Each user can record one or more voice samples, and can keep the voice of a
+person they named in a meeting (models/voice_person.py). The embedding is
+encrypted at rest using AES-256-GCM to protect biometric data per GDPR
+requirements.
 
 Embeddings are decrypted only in memory when performing speaker matching
 during transcription. When a user is deactivated or deletes their profile,
 the corresponding rows (and thus the encrypted embeddings) are removed.
 """
 
-from sqlalchemy import String, Boolean, DateTime, ForeignKey, LargeBinary, Float
+from sqlalchemy import String, Boolean, CheckConstraint, DateTime, ForeignKey, LargeBinary, Float
 from sqlalchemy.orm import mapped_column, Mapped, relationship
 import uuid
 from datetime import datetime
+from typing import Optional
 from app.database import Base
 
 
@@ -22,6 +24,9 @@ class VoiceProfile(Base):
     Fields:
         id: Primary key (UUID).
         user_id: FK to users table. Cascade-deleted when user is removed.
+            NULL when the profile is the voice of a named person.
+        person_id: FK to voice_persons, for a person without an account.
+            Exactly one of user_id and person_id is set.
         label: Human-readable label (e.g. "My voice", "Office mic recording").
         encrypted_embedding: AES-256-GCM encrypted 512-dim float vector.
         encryption_nonce: 12-byte nonce used for GCM encryption (unique per row).
@@ -34,10 +39,16 @@ class VoiceProfile(Base):
     """
 
     __tablename__ = "voice_profiles"
+    __table_args__ = (
+        CheckConstraint("(user_id IS NULL) <> (person_id IS NULL)", name="ck_voice_profiles_one_owner"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    person_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("voice_persons.id", ondelete="CASCADE"), nullable=True, index=True
     )
     label: Mapped[str] = mapped_column(String(255), nullable=False, default="My voice")
     encrypted_embedding: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
