@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     llm_reasoning_control: str = ""
     # Level used when a summary does not ask for one ("" = model default)
     llm_reasoning_default: str = ""
+    # Level asked for a Review with AI ("" = as little as the control allows:
+    # off, otherwise low)
+    llm_reasoning_review: str = ""
     # JSON object merged into every chat completion request (e.g. {"top_p": 0.9})
     llm_extra_body: str = ""
     # Seconds without any data from the LLM before giving up (streaming)

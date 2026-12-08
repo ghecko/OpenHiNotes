@@ -219,9 +219,11 @@ export const useQueueStore = create<QueueState>()((set, get) => ({
               transcriptionId,
               title,
               type: 'completed',
-              message: event.auto_summarize
-                ? 'Transcription completed! Generating summary...'
-                : 'Transcription completed!',
+              message: event.review
+                ? 'Transcription completed! Reviewing it with AI...'
+                : event.auto_summarize
+                  ? 'Transcription completed! Generating summary...'
+                  : 'Transcription completed!',
             });
             // Remove from active queue after a short delay
             setTimeout(() => {

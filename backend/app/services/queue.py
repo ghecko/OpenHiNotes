@@ -10,7 +10,7 @@ from sqlalchemy import select, func, update
 from app.database import AsyncSessionLocal
 from app.models.transcription import Transcription, TranscriptionStatus
 from app.services.transcription import TranscriptionService
-from app.services import glossary
+from app.services import glossary, transcript_review
 from app.services.summary_queue import summary_queue
 from app.config import settings
 from app.services.notifications import notify_transcription_completed
@@ -352,6 +352,10 @@ class TranscriptionQueue:
                 transcription_id = transcription.id
                 user_id = transcription.user_id
                 context_bias = glossary.bias_terms(await glossary.terms_for_transcription(db, transcription))
+                # Whether these terms really go out (admin setting voxhub_context_bias)
+                bias_sent = bool(context_bias) and (
+                    await TranscriptionService._resolve_transcription_settings(db)
+                )["context_bias"]
                 stored_filename = transcription.filename
                 language = transcription.language
                 recording_type = transcription.recording_type
@@ -480,18 +484,33 @@ class TranscriptionQueue:
                                 logger.warning("Failed to delete audio %s: %s", audio_path, e)
                         transcription.audio_available = False
 
+                    # The vocabulary went along: did the model take it?
+                    if bias_sent:
+                        ignored = any("context_bias ignored" in str(w) for w in parsed.get("warnings") or [])
+                        transcription.vocabulary_bias = "ignored" if ignored else "used"
+
                     # Auto-summarize: queue the summary in the same commit, so
                     # the frontend already sees it (pending) when it reloads on
                     # the "completed" event below.
                     tpl_id = transcription.auto_summarize_template_id
                     will_summarize = bool(transcription.auto_summarize and tpl_id and transcription.text)
                     orig_filename = transcription.original_filename
-                    if will_summarize:
+                    # A review asked for with the transcription: the summary
+                    # then waits for the reviewed text.
+                    will_review = bool(
+                        transcription.review_requested and transcription.text
+                        and await transcript_review.is_enabled(db)
+                    )
+                    if will_review:
+                        transcript_review.request(transcription, then_summarize=will_summarize)
+                    elif will_summarize:
                         db.add(summary_queue.new_pending(transcription_id=transcription_id, template_id=tpl_id))
 
                     await db.commit()
 
-                if will_summarize:
+                if will_review:
+                    transcript_review.review_queue.wake()
+                elif will_summarize:
                     summary_queue.wake()
 
                 # Notify completion immediately so the frontend can load the
@@ -501,6 +520,7 @@ class TranscriptionQueue:
                     "status": "completed",
                     "progress": 100,
                     "auto_summarize": will_summarize,
+                    "review": will_review,
                 })
 
                 # Phase 6.5 — in-app + optional email notification

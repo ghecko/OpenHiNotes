@@ -26,6 +26,7 @@ import { ShareModal } from '@/components/ShareModal';
 import { InteractiveMarkdown } from '@/components/InteractiveMarkdown';
 import { CopyMarkdownButton } from '@/components/CopyMarkdownButton';
 import { AddToVocabularyModal } from '@/components/AddToVocabularyModal';
+import { TranscriptReviewPanel } from '@/components/TranscriptReviewPanel';
 import { CollectionBadge, knownCollections } from '@/components/CollectionBadge';
 import { TemplateSelector } from '@/components/TemplateSelector';
 import { CustomPromptModal } from '@/components/CustomPromptModal';
@@ -193,6 +194,48 @@ export function TranscriptionDetail() {
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, []);
+
+  // Whether the admin allows the review by the LLM
+  const [reviewEnabled, setReviewEnabled] = useState(false);
+  useEffect(() => {
+    settingsApi.getFeatureFlags()
+      .then((flags) => setReviewEnabled(flags.transcript_review_enabled === true))
+      .catch(() => { /* the panel stays hidden */ });
+  }, []);
+
+  // Follow a review while it runs: its corrections land in the transcript as it goes
+  const reviewRunning = transcription?.review_status === 'pending' || transcription?.review_status === 'running';
+  useEffect(() => {
+    if (!reviewRunning || !transcription?.id) return;
+    const tid = transcription.id;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const t = await transcriptionsApi.getTranscription(tid);
+        if (cancelled) return;
+        setTranscription(t);
+        if (t.review_status !== 'pending' && t.review_status !== 'running') {
+          // The automatic summary waited for the review
+          setSummaries(await summariesApi.getSummaries(tid));
+        }
+      } catch {
+        // transient, next tick retries
+      }
+    }, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [reviewRunning, transcription?.id]);
+
+  /** Bring a passage of the transcript into view and flash it. */
+  const showSegment = (index: number) => {
+    const el = document.querySelector<HTMLElement>(`[data-segment-index="${index}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.classList.add('ring-2', 'ring-amber-400');
+    window.setTimeout(() => el.classList.remove('ring-2', 'ring-amber-400'), 1800);
+  };
 
   // Derived permission
   const permissionLevel = transcription?.permission_level || 'owner';
@@ -1659,6 +1702,15 @@ ${summary.content}
             </p>
           </div>
         )}
+
+        <TranscriptReviewPanel
+          transcription={transcription}
+          enabled={reviewEnabled}
+          canEdit={canEdit}
+          onChange={setTranscription}
+          onShowSegment={isWhisper ? undefined : showSegment}
+          onAddToVocabulary={(heardAs, term) => setVocabularyDraft({ heardAs, term })}
+        />
 
         {isWhisper ? (
           /* ── Whisper: clean note-style view (no speakers, no timeline) ── */

@@ -90,6 +90,17 @@ class Transcription(Base):
     # "on a device that is not plugged in".
     source_device_serial: Mapped[str | None] = mapped_column(String(64), nullable=True)
     source_device_model: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # What the transcription model did with the vocabulary it was sent
+    # (context_bias): "used" or "ignored" (the model cannot take one). NULL
+    # when no vocabulary was sent.
+    vocabulary_bias: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Review by the LLM (services/transcript_review.py). review_requested:
+    # asked for when the transcription was queued, it runs once the transcript
+    # is there. review_status: NULL (never reviewed), pending, running,
+    # completed or failed. review: what it did, and what it takes to undo it.
+    review_requested: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default="false")
+    review_status: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
+    review: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False

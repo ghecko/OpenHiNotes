@@ -311,6 +311,14 @@ export function Recordings() {
   // Whether to retain the merged audio server-side so the combined
   // transcription stays playable (it never exists on the device).
   const [combineKeepAudio, setCombineKeepAudio] = useState(true);
+  // Review of the combined transcript by the LLM (when the admin allows it)
+  const [combineReview, setCombineReview] = useState(false);
+  const [reviewAllowed, setReviewAllowed] = useState(false);
+  useEffect(() => {
+    settingsApi.getFeatureFlags()
+      .then((flags) => setReviewAllowed(flags.transcript_review_enabled === true))
+      .catch(() => {});
+  }, []);
 
   // Delete modals
   const [deleteModalFile, setDeleteModalFile] = useState<string | null>(null);
@@ -530,6 +538,7 @@ export function Recordings() {
         language: 'auto',
         keepAudio: combineKeepAudio,
         recordingType,
+        review: reviewAllowed && combineReview,
       });
       // Register in the client queue so it shows up in the queue panel
       // and starts streaming live progress (mirrors TranscribeModal).
@@ -907,6 +916,21 @@ export function Recordings() {
                 />
                 <span>Keep combined audio (needed to play it back later)</span>
               </label>
+              {reviewAllowed && (
+                <label
+                  className="flex items-start gap-2 text-xs text-gray-600 dark:text-gray-300 cursor-pointer max-w-[16rem]"
+                  title="The language model puts your vocabulary back where a term was misheard. It takes extra time."
+                >
+                  <input
+                    type="checkbox"
+                    checked={combineReview}
+                    onChange={(e) => setCombineReview(e.target.checked)}
+                    disabled={isCombining}
+                    className="mt-0.5 rounded border-gray-300 dark:border-gray-600"
+                  />
+                  <span>Review with AI after transcription</span>
+                </label>
+              )}
               <button
                 onClick={handleCombineTranscribe}
                 disabled={combineOrder.length < 2 || isCombining}

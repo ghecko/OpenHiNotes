@@ -96,6 +96,11 @@ const SETTING_LABELS: Record<string, { label: string; placeholder: string; type:
     placeholder: '',
     type: 'select', // options = levels of the selected control
   },
+  llm_reasoning_review: {
+    label: 'Thinking level for Review with AI',
+    placeholder: '',
+    type: 'select', // options = levels of the selected control
+  },
   llm_extra_body: {
     label: 'Extra request body (JSON)',
     placeholder: '{"top_p": 0.9}',
@@ -140,12 +145,14 @@ export function ApiSettings({ embedded }: { embedded?: boolean }) {
     if (key === 'llm_reasoning_control') {
       return reasoningControls.map((c) => ({ value: c.value, label: c.label }));
     }
-    if (key === 'llm_reasoning_default') {
+    if (key === 'llm_reasoning_default' || key === 'llm_reasoning_review') {
       const control = reasoningControls.find((c) => c.value === (editValues.llm_reasoning_control || ''));
       const levels = control?.levels ?? [];
-      const current = editValues.llm_reasoning_default || '';
+      const current = editValues[key] || '';
       const opts = [
-        { value: '', label: 'Model default (send nothing)' },
+        key === 'llm_reasoning_review'
+          ? { value: '', label: 'As little as possible (off, otherwise low)' }
+          : { value: '', label: 'Model default (send nothing)' },
         ...levels.map((l) => ({ value: l, label: l.charAt(0).toUpperCase() + l.slice(1) })),
       ];
       // Keep an out-of-range saved value visible so it can be fixed.
@@ -599,6 +606,7 @@ export function ApiSettings({ embedded }: { embedded?: boolean }) {
           {renderSettingGroup('LLM generation (thinking, timeouts, queue)', [
             'llm_reasoning_control',
             'llm_reasoning_default',
+            'llm_reasoning_review',
             'llm_extra_body',
             'llm_idle_timeout',
             'llm_max_duration',

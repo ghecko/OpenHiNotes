@@ -58,6 +58,9 @@ export function TranscribeModal({
   const [numSpeakers, setNumSpeakers] = useState<string>('');
   const [keepAudio, setKeepAudio] = useState(false);
   const [autoSummarize, setAutoSummarize] = useState(false);
+  // Review by the LLM once the transcript is there: off unless asked, it is LLM time
+  const [review, setReview] = useState(false);
+  const [reviewAllowed, setReviewAllowed] = useState(false);
   const [selectedTemplate, setSelectedTemplate] = useState<string>('');
   const [templates, setTemplates] = useState<SummaryTemplate[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -80,11 +83,15 @@ export function TranscribeModal({
         if (!s.keep_audio_enabled) setKeepAudio(false);
       })
       .catch(() => {});
+    settingsApi.getFeatureFlags()
+      .then((flags) => setReviewAllowed(flags.transcript_review_enabled === true))
+      .catch(() => {});
   }, []);
 
   // Reset / pre-fill editable fields when the modal opens
   useEffect(() => {
     if (!isOpen) return;
+    setReview(false);
     setTitle(initialTitle || '');
     setCollectionId(initialCollectionId || '');
     setSelectedGroupIds([]);
@@ -145,6 +152,7 @@ export function TranscribeModal({
         recordingType,
         recordingType === 'record' && Number.isFinite(parsedSpeakers) && parsedSpeakers > 0 ? parsedSpeakers : null,
         sourceDevice ?? (sourceKind ? { kind: sourceKind } : null),
+        reviewAllowed && review,
       );
 
       // Apply user-chosen title (falls back to initialTitle prop if untouched)
@@ -399,6 +407,26 @@ export function TranscribeModal({
                 onChange={setSelectedTemplate}
                 disabled={isSubmitting}
               />
+            </div>
+          )}
+
+          {reviewAllowed && (
+            <div>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={review}
+                  onChange={(e) => setReview(e.target.checked)}
+                  disabled={isSubmitting}
+                  className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-2 focus:ring-blue-500 disabled:opacity-50"
+                />
+                <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  Review with AI after transcription
+                </span>
+              </label>
+              <p className="text-xs text-gray-500 dark:text-gray-400 ml-6 mt-0.5">
+                The language model puts your vocabulary back where a term was misheard. It takes extra time{autoSummarize ? ', and the summary waits for it' : ''}.
+              </p>
             </div>
           )}
 

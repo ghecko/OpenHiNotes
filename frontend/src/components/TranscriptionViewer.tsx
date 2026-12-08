@@ -95,6 +95,17 @@ interface TextMatch {
 }
 
 /** Texts of some segments before an edit, so it can be undone (and redone). */
+/** Words the user selected in a segment */
+interface PickedWords {
+  segment: number;
+  text: string;
+  /** Where the selection starts in what the segment shows */
+  offset: number;
+  /** Where to put the box, in the window */
+  top: number;
+  left: number;
+}
+
 interface TextEdit {
   label: string;
   changes: { segment_index: number; text: string }[];
@@ -138,6 +149,17 @@ export function TranscriptionViewer({ transcription, onSpeakerUpdate, onSegmentR
   const [isReplacing, setIsReplacing] = useState(false);
   const findInputRef = useRef<HTMLInputElement>(null);
   const currentMatchRef = useRef<HTMLElement>(null);
+
+  // Words selected with the mouse in a segment, to replace them (and remember the correction)
+  const [picked, setPicked] = useState<PickedWords | null>(null);
+  const [pickReplace, setPickReplace] = useState('');
+  const [pickEverywhere, setPickEverywhere] = useState(false);
+  const [pickRemember, setPickRemember] = useState(false);
+  const [pickBusy, setPickBusy] = useState(false);
+  const [pickError, setPickError] = useState<string | null>(null);
+  const pickRef = useRef<HTMLDivElement>(null);
+  // A click edits the segment, unless it turns out to be the first of a double click
+  const clickTimerRef = useRef<number | null>(null);
 
   // Undo / redo of text edits (single edit, replace one, replace all)
   const [undoStack, setUndoStack] = useState<TextEdit[]>([]);
@@ -409,6 +431,124 @@ export function TranscriptionViewer({ transcription, onSpeakerUpdate, onSegmentR
     textEditDoneRef.current = true;
     setEditingTextIndex(null);
   };
+
+  // --- Replace the words selected in a segment ---
+  const cancelPendingEdit = () => {
+    if (clickTimerRef.current !== null) {
+      window.clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = null;
+    }
+  };
+
+  /** A plain click edits the segment; a selection (drag or double click) offers to replace the words. */
+  const handleSegmentClick = (segmentIndex: number) => {
+    if (splittingIndex === segmentIndex || !onSegmentTextUpdate) return;
+    if (window.getSelection()?.toString().trim()) return;
+    cancelPendingEdit();
+    clickTimerRef.current = window.setTimeout(() => {
+      clickTimerRef.current = null;
+      startTextEditing(segmentIndex);
+    }, 230);
+  };
+
+  const handleSegmentMouseUp = (segmentIndex: number, paragraph: HTMLElement) => {
+    if (!onSegmentTextUpdate || splittingIndex === segmentIndex) return;
+    const selection = window.getSelection();
+    const text = selection?.toString().replace(/\s+/g, ' ').trim() ?? '';
+    if (!selection || selection.rangeCount === 0 || !text || text.length > 80) return;
+    const range = selection.getRangeAt(0);
+    if (!paragraph.contains(range.startContainer) || !paragraph.contains(range.endContainer)) return;
+    cancelPendingEdit();
+    const before = document.createRange();
+    before.selectNodeContents(paragraph);
+    before.setEnd(range.startContainer, range.startOffset);
+    const box = range.getBoundingClientRect();
+    setPicked({
+      segment: segmentIndex,
+      text,
+      offset: before.toString().length,
+      top: box.bottom + 6,
+      left: Math.max(8, Math.min(box.left, window.innerWidth - 336)),
+    });
+    setPickReplace(text);
+    setPickEverywhere(false);
+    setPickRemember(false);
+    setPickError(null);
+  };
+
+  const closePick = () => {
+    setPicked(null);
+    setPickBusy(false);
+  };
+
+  /** Segments that hold the picked words (any case), as find and replace counts them. */
+  const pickMatches = useMemo(() => {
+    if (!picked) return [] as number[];
+    const pattern = new RegExp(escapeRegExp(picked.text), 'gi');
+    const found: number[] = [];
+    transcription.segments.forEach((seg, i) => {
+      for (const _ of (seg.text || '').matchAll(pattern)) found.push(i);
+    });
+    return found;
+  }, [picked, transcription.segments]);
+
+  const applyPick = async () => {
+    const replacement = pickReplace.trim();
+    if (!picked || !onSegmentTextUpdate || !replacement || replacement === picked.text || pickBusy) return;
+    const segmentText = transcription.segments[picked.segment]?.text ?? '';
+    setPickBusy(true);
+    setPickError(null);
+    try {
+      if (pickEverywhere && onFindReplace) {
+        recordEdit('Replace all', Array.from(new Set(pickMatches)));
+        await onFindReplace(picked.text, replacement, false);
+      } else {
+        // The occurrence that was selected: the one nearest to where the selection started
+        const pattern = new RegExp(escapeRegExp(picked.text), 'gi');
+        let at = -1;
+        for (const match of segmentText.matchAll(pattern)) {
+          if (at === -1 || Math.abs(match.index! - picked.offset) < Math.abs(at - picked.offset)) at = match.index!;
+        }
+        if (at === -1) throw new Error('These words are no longer in the segment');
+        recordEdit('Replace', [picked.segment]);
+        await onSegmentTextUpdate(
+          picked.segment,
+          segmentText.slice(0, at) + replacement + segmentText.slice(at + picked.text.length),
+        );
+      }
+      if (pickRemember) onAddToVocabulary?.(picked.text, replacement);
+      window.getSelection()?.removeAllRanges();
+      closePick();
+    } catch (err: any) {
+      setPickError(err?.message || 'Could not replace');
+      setPickBusy(false);
+    }
+  };
+
+  // The box goes away with a click elsewhere, Escape, or when the transcript scrolls under it
+  useEffect(() => {
+    if (!picked) return;
+    const onDown = (e: MouseEvent) => {
+      if (pickRef.current && !pickRef.current.contains(e.target as Node)) closePick();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closePick();
+    };
+    const onScroll = (e: Event) => {
+      if (pickRef.current && e.target instanceof Node && pickRef.current.contains(e.target)) return;
+      closePick();
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [picked]);
+
+  useEffect(() => cancelPendingEdit, []);
 
   const handleTextKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -781,6 +921,7 @@ export function TranscriptionViewer({ transcription, onSpeakerUpdate, onSegmentR
           return (
             <div
               key={idx}
+              data-segment-index={idx}
               ref={isActive ? activeSegmentRef : undefined}
               className={`group flex gap-3 rounded-md px-3 py-2 transition-all duration-300 ${
                 isActive ? 'ring-2 ring-primary-400 dark:ring-primary-500 ring-offset-1 dark:ring-offset-gray-800 shadow-sm' : ''
@@ -1049,8 +1190,10 @@ export function TranscriptionViewer({ transcription, onSpeakerUpdate, onSegmentR
                     className={`text-sm text-gray-700 dark:text-gray-300 ${
                       onSegmentTextUpdate ? 'cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-600/50 rounded px-1 -mx-1 transition-colors' : ''
                     }`}
-                    onClick={() => { if (splittingIndex !== idx) startTextEditing(idx); }}
-                    title={splittingIndex === idx ? 'Click a word to split before it' : onSegmentTextUpdate ? 'Click to edit text' : undefined}
+                    onClick={() => handleSegmentClick(idx)}
+                    onDoubleClick={cancelPendingEdit}
+                    onMouseUp={(e) => handleSegmentMouseUp(idx, e.currentTarget)}
+                    title={splittingIndex === idx ? 'Click a word to split before it' : onSegmentTextUpdate ? 'Click to edit the text, or select words to replace them' : undefined}
                   >
                     {splittingIndex === idx
                       ? renderWords(segment, idx)
@@ -1076,6 +1219,55 @@ export function TranscriptionViewer({ transcription, onSpeakerUpdate, onSegmentR
           {transcription.text}
         </p>
       </div>
+
+      {picked && (
+        <div
+          ref={pickRef}
+          data-testid="replace-picked"
+          className="fixed z-40 w-80 bg-white dark:bg-gray-800 rounded-lg shadow-xl border border-gray-200 dark:border-gray-600 p-3 space-y-2"
+          style={{ top: Math.min(picked.top, window.innerHeight - 190), left: picked.left }}
+        >
+          <label className="block text-xs text-gray-500 dark:text-gray-400">
+            Replace <span className="font-medium text-gray-900 dark:text-white">{picked.text}</span> with
+            <input
+              autoFocus
+              value={pickReplace}
+              onChange={(e) => setPickReplace(e.target.value)}
+              onFocus={(e) => e.target.select()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') { e.preventDefault(); applyPick(); }
+              }}
+              className="mt-1 w-full px-2 py-1.5 text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+            />
+          </label>
+          {onFindReplace && pickMatches.length > 1 && (
+            <label className="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
+              <input type="checkbox" checked={pickEverywhere} onChange={(e) => setPickEverywhere(e.target.checked)} className="w-3.5 h-3.5 rounded border-gray-300 text-blue-600" />
+              Everywhere in this transcript ({pickMatches.length})
+            </label>
+          )}
+          {onAddToVocabulary && (
+            <label className="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
+              <input type="checkbox" checked={pickRemember} onChange={(e) => setPickRemember(e.target.checked)} className="w-3.5 h-3.5 rounded border-gray-300 text-blue-600" />
+              Remember for next time (add to vocabulary)
+            </label>
+          )}
+          {pickError && <p className="text-xs text-red-600 dark:text-red-400">{pickError}</p>}
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" onClick={closePick} className="px-2.5 py-1 text-xs text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white">
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={applyPick}
+              disabled={pickBusy || !pickReplace.trim() || pickReplace.trim() === picked.text}
+              className="px-3 py-1 text-xs font-medium rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              {pickBusy ? 'Replacing…' : 'Replace'}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

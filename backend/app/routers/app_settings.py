@@ -28,6 +28,10 @@ CONFIGURABLE_KEYS = {
         "description": "Let users create API keys for apps outside the browser (desktop dictation). Keys only work on the routes that accept them; turning this off refuses every existing key",
         "default_from_env": "",
     },
+    "transcript_review_enabled": {
+        "description": "Let users have the LLM review a transcript with their vocabulary: misheard terms are put back (and can be undone), other words that look misheard are suggested. Costs LLM time for each transcript reviewed",
+        "default_from_env": "",
+    },
     "voxhub_api_url": {
         "description": "VoxHub API base URL (e.g. http://server:8000)",
         "default_from_env": "voxhub_api_url",
@@ -86,6 +90,10 @@ CONFIGURABLE_KEYS = {
         "description": "Thinking level used when the user keeps 'Default' (empty = let the model decide)",
         "default_from_env": "llm_reasoning_default",
     },
+    "llm_reasoning_review": {
+        "description": "Thinking level for Review with AI (empty = as little as the thinking control allows: off, otherwise low)",
+        "default_from_env": "llm_reasoning_review",
+    },
     "llm_extra_body": {
         "description": "JSON object merged into every LLM request, e.g. {\"top_p\": 0.9} or {\"chat_template_kwargs\": {...}}",
         "default_from_env": "llm_extra_body",
@@ -117,7 +125,7 @@ def _validate_setting(key: str, value: str) -> None:
             status_code=400,
             detail=f"Unknown reasoning control '{v}' (allowed: {', '.join(k for k in REASONING_CONTROLS if k)})",
         )
-    if key == "llm_reasoning_default":
+    if key in ("llm_reasoning_default", "llm_reasoning_review"):
         levels = {l for c in REASONING_CONTROLS.values() for l in c["levels"]}
         if v not in levels:
             raise HTTPException(status_code=400, detail=f"Unknown reasoning level '{v}'")
@@ -219,6 +227,7 @@ FEATURE_FLAG_KEYS = {
     "voice_fingerprinting_enabled",
     "speaker_embedding_retention_enabled",
     "api_keys_enabled",
+    "transcript_review_enabled",
 }
 
 

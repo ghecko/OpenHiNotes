@@ -45,6 +45,11 @@ export interface AudioSettings {
 }
 
 export const settingsApi = {
+  /** Switches every signed-in user may read (what the admin turned on). */
+  async getFeatureFlags(): Promise<Record<string, boolean>> {
+    return apiClient.get<Record<string, boolean>>('/settings/features');
+  },
+
   async getSettings(): Promise<AppSetting[]> {
     const response = await apiClient.get<SettingsResponse>('/settings');
     return response.settings;
