@@ -545,6 +545,7 @@ class TranscriptionService:
                     speakers, matches_info = await identify_speakers(
                         db, speaker_embeddings, transcription.speakers,
                         embedding_model=parsed.get("speaker_embedding_model"),
+                        owner_id=transcription.user_id,
                     )
                     transcription.speakers = speakers
                     transcription.speaker_matches = matches_info

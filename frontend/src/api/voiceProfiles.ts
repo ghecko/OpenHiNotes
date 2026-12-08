@@ -10,6 +10,14 @@ export interface VoiceProfile {
   updated_at: string;
 }
 
+/** A person the user named in a meeting, who has no account. */
+export interface VoicePerson {
+  id: string;
+  name: string;
+  samples: number;
+  created_at: string;
+}
+
 export interface VoiceProfileListResponse {
   profiles: VoiceProfile[];
   total: number;
@@ -56,6 +64,20 @@ export const voiceProfilesApi = {
   /** Delete ALL voice profiles for the current user (GDPR erasure). */
   async deleteAllProfiles(): Promise<void> {
     await apiClient.delete('/voice-profiles');
+  },
+
+  /** The people the current user named, with their number of voice samples. */
+  async listPeople(): Promise<VoicePerson[]> {
+    return apiClient.get<VoicePerson[]>('/voice-profiles/people');
+  },
+
+  async renamePerson(personId: string, name: string): Promise<VoicePerson> {
+    return apiClient.patch<VoicePerson>(`/voice-profiles/people/${personId}`, { name });
+  },
+
+  /** Forget a person and every voice sample kept for them. */
+  async deletePerson(personId: string): Promise<void> {
+    await apiClient.delete(`/voice-profiles/people/${personId}`);
   },
 
   /** Admin: how many per-transcription speaker embeddings are retained. */

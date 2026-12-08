@@ -15,10 +15,13 @@ from app.models.glossary import GlossaryTerm
 from app.models.collection_transcription import CollectionTranscription
 from app.models.user_device import UserDevice
 from app.models.api_key import ApiKey
+from app.models.voice_person import VoicePerson
+from app.models.voice_profile import VoiceProfile
 
 __all__ = [
     "User", "Collection", "Transcription", "SummaryTemplate", "Summary",
     "AppSetting", "ChatConversation", "UserGroup", "user_group_members", "ResourceShare",
     "OIDCProvider", "UserIdentity", "Notification", "TranscriptionSpeakerEmbedding",
     "GlossaryTerm", "CollectionTranscription", "UserDevice", "ApiKey",
+    "VoicePerson", "VoiceProfile",
 ]

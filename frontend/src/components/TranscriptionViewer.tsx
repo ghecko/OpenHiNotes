@@ -1125,7 +1125,7 @@ export function TranscriptionViewer({ transcription, onSpeakerUpdate, onSegmentR
                     )}
                     {segment.speaker && firstIndexBySpeaker.get(segment.speaker) === idx && (() => {
                       const match = transcription.speaker_matches?.[segment.speaker];
-                      if (!match || !match.user_id) return null;
+                      if (!match || !(match.user_id || match.person_id)) return null;
                       const pct = match.confidence != null ? Math.round(match.confidence * 100) : null;
                       if (match.status === 'auto') {
                         return (
