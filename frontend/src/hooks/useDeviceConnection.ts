@@ -1,7 +1,42 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useAppStore } from '@/store/useAppStore';
-import { deviceService } from '@/services/deviceService';
+import { deviceManager, deviceService } from '@/services/deviceService';
 import { AudioRecording } from '@/types';
+
+// HiDocks the user disconnected on purpose are not connected again by
+// themselves (at page load, or when plugged back in) until they ask for it.
+const LEFT_KEY = 'devices_disconnected';
+
+function leftSerials(): string[] {
+  try {
+    const value = JSON.parse(localStorage.getItem(LEFT_KEY) || '[]');
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+
+function wasLeft(usb: USBDevice): boolean {
+  return !!usb.serialNumber && leftSerials().includes(usb.serialNumber);
+}
+
+function setLeft(usb: USBDevice, left: boolean): void {
+  if (!usb.serialNumber) return;
+  const others = leftSerials().filter((s) => s !== usb.serialNumber);
+  localStorage.setItem(LEFT_KEY, JSON.stringify(left ? [...others, usb.serialNumber] : others));
+}
+
+/** The store decides which HiDock is shown; the connections follow it. */
+function followStore(): void {
+  const id = useAppStore.getState().device?.id;
+  if (id) deviceManager.show(id);
+}
+
+/** Show another connected HiDock, everywhere in the app. */
+export function showHiDock(id: string): void {
+  if (!deviceManager.show(id)) return;
+  useAppStore.getState().showDevice(id);
+}
 
 /**
  * Follow USB hot-plug once for the whole app: drop the device when it is
@@ -16,18 +51,24 @@ export function useDeviceHotplug() {
     if (!usb) return;
 
     const onDisconnect = (e: USBConnectionEvent) => {
-      if (deviceService.handleUnplug(e.device)) setDevice(null);
+      const id = deviceManager.handleUnplug(e.device);
+      if (id) {
+        useAppStore.getState().deviceGone(id);
+        followStore();
+      }
     };
 
     const onConnect = async (e: USBConnectionEvent) => {
-      if (!deviceService.isHiDock(e.device) || deviceService.isConnected()) return;
+      // One more HiDock next to those connected is welcome; the same one twice is not
+      if (!deviceService.isHiDock(e.device) || deviceManager.has(e.device) || wasLeft(e.device)) return;
       if (localStorage.getItem('device_connected') !== 'true') return;
       // The device can need a moment after enumeration before it accepts commands
       for (const delay of [300, 1500]) {
         await new Promise((r) => setTimeout(r, delay));
-        if (deviceService.isConnected()) return;
+        if (deviceManager.has(e.device)) return;
         try {
-          setDevice(await deviceService.connectDevice(e.device));
+          useAppStore.getState().deviceConnected(await deviceManager.connect(e.device));
+          followStore();
           return;
         } catch (err) {
           console.warn('[OpenHiNotes] Reconnect after replug failed:', err);
@@ -56,10 +97,16 @@ export function useDeviceConnection() {
       if (localStorage.getItem('device_connected') === 'true') {
         isInitializing.current = true;
         try {
-          const devices = await navigator.usb.getDevices();
-          if (devices.length > 0) {
-            const hiDockDevice = await deviceService.connectDevice(devices[0]);
-            setDevice(hiDockDevice);
+          // Every HiDock the browser may use, not only the first one
+          const usbDevices = (await navigator.usb.getDevices())
+            .filter((d) => deviceService.isHiDock(d) && !wasLeft(d));
+          for (const usb of usbDevices) {
+            try {
+              useAppStore.getState().deviceConnected(await deviceManager.connect(usb));
+              followStore();
+            } catch (err) {
+              console.error('Failed to reconnect to device:', err);
+            }
           }
         } catch (err) {
           console.error('Failed to reconnect to device:', err);
@@ -78,8 +125,11 @@ export function useDeviceConnection() {
 
     try {
       const usbDevice = await deviceService.requestDevice();
-      const hiDockDevice = await deviceService.connectDevice(usbDevice);
-      setDevice(hiDockDevice);
+      const hiDockDevice = await deviceManager.connect(usbDevice);
+      // The one just chosen is the one to look at
+      setLeft(usbDevice, false);
+      useAppStore.getState().deviceConnected(hiDockDevice, true);
+      followStore();
       localStorage.setItem('device_connected', 'true');
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to connect device';
@@ -92,9 +142,16 @@ export function useDeviceConnection() {
 
   const disconnectDevice = useCallback(async () => {
     try {
-      await deviceService.disconnectDevice();
-      setDevice(null);
-      localStorage.removeItem('device_connected');
+      // Only the HiDock that is shown: another connected one stays
+      const id = deviceManager.shownId();
+      if (id) {
+        const usb = deviceManager.usbOf(id);
+        await deviceManager.disconnect(id);
+        if (usb) setLeft(usb, true);
+        useAppStore.getState().deviceGone(id);
+        followStore();
+      }
+      if (deviceManager.ids().length === 0) localStorage.removeItem('device_connected');
       setError(null);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to disconnect device';

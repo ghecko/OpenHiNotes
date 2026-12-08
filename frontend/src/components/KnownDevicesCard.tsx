@@ -6,6 +6,7 @@ import { devicesApi } from '@/api/devices';
 import { deviceKey, deviceLabel, modelLabel } from '@/utils/audioLocation';
 import { parseServerDate } from '@/utils/dates';
 import { KnownDevice } from '@/types';
+import { showHiDock } from '@/hooks/useDeviceConnection';
 
 /**
  * The HiDocks this user has connected, each with the name they gave it.
@@ -14,6 +15,7 @@ import { KnownDevice } from '@/types';
  */
 export function KnownDevicesCard() {
   const device = useAppStore((s) => s.device);
+  const devices = useAppStore((s) => s.devices);
   const known = useAppStore((s) => s.knownDevices);
   const setKnownDevices = useAppStore((s) => s.setKnownDevices);
   const [editing, setEditing] = useState<string | null>(null);
@@ -21,11 +23,17 @@ export function KnownDevicesCard() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // The one shown, and the others that are connected next to it
   const connectedKey = device?.connected ? deviceKey(device) : null;
-  // The connected device can be named before its files were ever listed
-  const rows: KnownDevice[] = device && connectedKey && !known.some((d) => d.serial === connectedKey)
-    ? [...known, { serial: connectedKey, model: device.deviceModel, name: null, file_names: [], files_seen_at: null }]
-    : known;
+  const connected = new Map(devices.map((d) => [deviceKey(d), d]));
+  if (device && connectedKey) connected.set(connectedKey, device);
+  // A connected device can be named before its files were ever listed
+  const rows: KnownDevice[] = [
+    ...known,
+    ...[...connected.entries()]
+      .filter(([key]) => !known.some((d) => d.serial === key))
+      .map(([key, d]) => ({ serial: key, model: d.deviceModel, name: null, file_names: [], files_seen_at: null })),
+  ];
   if (rows.length === 0) return null;
 
   const startEditing = (row: KnownDevice) => {
@@ -57,14 +65,17 @@ export function KnownDevicesCard() {
       <ul className="divide-y divide-gray-100 dark:divide-gray-700">
         {rows.map((row) => {
           const seen = row.files_seen_at ? parseServerDate(row.files_seen_at) : null;
+          const other = row.serial !== connectedKey ? connected.get(row.serial) : undefined;
           const status = row.serial === connectedKey
-            ? 'Connected'
-            : seen && !Number.isNaN(seen.getTime())
+            ? (connected.size > 1 ? 'Connected, shown here' : 'Connected')
+            : other
+              ? 'Connected'
+              : seen && !Number.isNaN(seen.getTime())
               ? `Last connected ${format(seen, 'PP')} · ${row.file_names.length} recording${row.file_names.length !== 1 ? 's' : ''}`
               : 'Recordings not listed yet';
           return (
             <li key={row.serial} className="flex items-center gap-3 py-3">
-              <HardDrive className={`w-4 h-4 flex-shrink-0 ${row.serial === connectedKey ? 'text-green-500' : 'text-gray-400'}`} />
+              <HardDrive className={`w-4 h-4 flex-shrink-0 ${row.serial === connectedKey || other ? 'text-green-500' : 'text-gray-400'}`} />
               <div className="min-w-0 flex-1">
                 {editing === row.serial ? (
                   <input
@@ -88,6 +99,16 @@ export function KnownDevicesCard() {
                   {modelLabel(row.model)} · <span className="font-mono">{row.serial}</span> · {status}
                 </p>
               </div>
+              {other && editing !== row.serial && (
+                <button
+                  onClick={() => showHiDock(other.id)}
+                  data-testid="show-device"
+                  title="Show this device's settings and recordings"
+                  className="px-2.5 py-1 text-xs font-medium rounded-md text-primary-700 dark:text-primary-300 bg-primary-50 dark:bg-primary-900/30 hover:bg-primary-100 dark:hover:bg-primary-900/50"
+                >
+                  Show
+                </button>
+              )}
               {editing === row.serial ? (
                 <>
                   <button
