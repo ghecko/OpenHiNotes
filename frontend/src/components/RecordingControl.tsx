@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Circle, Loader, Square } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
-import { deviceService } from '@/services/deviceService';
+import { deviceManager, recorderService } from '@/services/deviceService';
+import { deviceKey, deviceLabel } from '@/utils/audioLocation';
 
 /** "00:09", "12:34", "1:02:03": two-digit minutes so the width does not change at 10 minutes. */
 function formatElapsed(totalSeconds: number): string {
@@ -14,10 +15,14 @@ function formatElapsed(totalSeconds: number): string {
 
 /**
  * Start / stop a recording on the connected HiDock, from any page. Hidden on
- * devices where the record key over USB has not been seen working.
+ * devices where the record key over USB has not been seen working. With
+ * several HiDocks connected it acts on the one that can record, whichever is
+ * shown.
  */
 export function RecordingControl() {
   const device = useAppStore((s) => s.device);
+  const devices = useAppStore((s) => s.devices);
+  const knownDevices = useAppStore((s) => s.knownDevices);
   const recording = useAppStore((s) => s.recording);
   const setRecordingState = useAppStore((s) => s.setRecordingState);
   const [busy, setBusy] = useState(false);
@@ -48,13 +53,18 @@ export function RecordingControl() {
     return () => clearTimeout(id);
   }, [error]);
 
-  if (!device?.connected || !deviceService.getCapabilities().recordingControl) return null;
+  if (!device?.connected || !recorderService.getCapabilities().recordingControl) return null;
+  // Named when it is not the device on screen, or when there are several
+  const target = devices.find((d) => d.id === deviceManager.recorder().id);
+  const where = target && devices.length > 1
+    ? deviceLabel(deviceKey(target), target.deviceModel, knownDevices)
+    : 'the device';
 
   const toggle = async () => {
     setBusy(true);
     setError(null);
     try {
-      setRecordingState(await deviceService.setRecording(!recording));
+      setRecordingState(await recorderService.setRecording(!recording));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Recording control failed');
     } finally {
@@ -70,7 +80,7 @@ export function RecordingControl() {
       <button
         onClick={toggle}
         disabled={busy}
-        title={error ?? (recording ? `Stop recording ${recording.fileName}` : 'Start a recording on the device')}
+        title={error ?? (recording ? `Stop recording ${recording.fileName}` : `Start a recording on ${where}`)}
         className={`flex items-center gap-1.5 px-2 sm:px-3 py-1.5 border rounded-full text-xs font-medium transition-colors disabled:opacity-60 ${recording
           ? 'bg-red-600 hover:bg-red-700 border-red-600 text-white'
           : 'bg-white hover:bg-gray-100 dark:bg-gray-800 dark:hover:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200'}`}

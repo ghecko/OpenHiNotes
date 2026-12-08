@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useAppStore } from '@/store/useAppStore';
-import { deviceService } from '@/services/deviceService';
+import { deviceManager, deviceService, recorderService } from '@/services/deviceService';
 
 /** Poll interval while idle, and while a recording runs (its elapsed time is shown). */
 const IDLE_POLL_MS = 4000;
@@ -20,9 +20,18 @@ const LIST_RETRY_MS = 2500;
  * polling stops for this connection when the firmware does not answer.
  * Mount a single time, in App.
  */
+/** Id of the HiDock that can be told to record, null when none is connected. */
+function recorderIdFor(_connected: number, _shown: string | undefined): string | null {
+  const { id, service } = deviceManager.recorder();
+  return id && service.isConnected() ? id : null;
+}
+
 export function useRecordingStatusPoll() {
-  const connected = useAppStore((s) => s.device?.connected ?? false);
-  const deviceId = useAppStore((s) => s.device?.id ?? null);
+  // The HiDock whose recording is followed: the one shown when it can be told
+  // to record, otherwise another connected one that can (a P1 next to an H1).
+  // Read again whenever the connected devices or the one shown change.
+  const deviceId = useAppStore((s) => recorderIdFor(s.devices.length, s.device?.id));
+  const connected = deviceId !== null;
   const setRecordingState = useAppStore((s) => s.setRecordingState);
   const recordingFile = useAppStore((s) => s.recording?.fileName ?? null);
   const lastRecordingFile = useRef<string | null>(null);
@@ -37,7 +46,14 @@ export function useRecordingStatusPoll() {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     const refresh = (retry: boolean) => {
-      if (cancelled || !deviceService.isConnected()) return;
+      if (cancelled || !recorderService.isConnected()) return;
+      // Recorded on a HiDock that is not the one shown: the list on screen is
+      // another device's. Its own list is read again when it is shown.
+      const recorder = deviceManager.recorder().id;
+      if (recorder !== deviceManager.shownId()) {
+        useAppStore.getState().forgetRecordings(recorder);
+        return;
+      }
       deviceService.getFileList()
         .then((recs) => {
           if (cancelled || !deviceService.isConnected()) return;
@@ -65,9 +81,9 @@ export function useRecordingStatusPoll() {
 
     const tick = async () => {
       if (stopped) return;
-      if (document.visibilityState === 'visible' && deviceService.isConnected() && !deviceService.isBusy()) {
+      if (document.visibilityState === 'visible' && recorderService.isConnected() && !recorderService.isBusy()) {
         try {
-          const state = await deviceService.getRecordingState();
+          const state = await recorderService.getRecordingState();
           if (stopped) return;
           if (state === undefined) {
             misses += 1;
