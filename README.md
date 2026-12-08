@@ -11,10 +11,10 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
-  <img alt="Self-hosted with Docker Compose" src="https://img.shields.io/badge/self--hosted-Docker%20Compose-2496ED?logo=docker&logoColor=white">
-  <img alt="Works with any OpenAI-compatible LLM" src="https://img.shields.io/badge/LLM-OpenAI--compatible-10b981">
-  <img alt="HiDock H1, H1E, P1 and P1 Mini" src="https://img.shields.io/badge/HiDock-H1%20%C2%B7%20H1E%20%C2%B7%20P1%20%C2%B7%20P1%20Mini-6366f1">
+  <a href="LICENSE"><img alt="License: MIT" src="docs/badges/license.svg"></a>
+  <img alt="Self-hosted with Docker Compose" src="docs/badges/self-hosted.svg">
+  <img alt="Works with any OpenAI-compatible LLM" src="docs/badges/llm.svg">
+  <img alt="HiDock H1, H1E, P1 and P1 Mini" src="docs/badges/hidock.svg">
 </p>
 
 <p align="center">
