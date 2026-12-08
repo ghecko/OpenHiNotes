@@ -42,6 +42,8 @@ interface AppState {
   showDevice: (id: string) => void;
   /** The file list kept for a HiDock that is not shown is out of date. */
   forgetRecordings: (id: string | null) => void;
+  /** The file list read from one connected HiDock, whether it is the one shown or not. */
+  setDeviceRecordings: (id: string, recordings: AudioRecording[]) => void;
   setRecordings: (recordings: AudioRecording[]) => void;
   setKnownDevices: (devices: KnownDevice[]) => void;
   setRecordingState: (state: RecordingState | null) => void;
@@ -138,6 +140,17 @@ export const useAppStore = create<AppState>()(
         set((state) => {
           const device = state.devices.find((d) => d.id === id);
           return device ? shownDevice(state, device) : state;
+        });
+      },
+
+      setDeviceRecordings: (id: string, recordings: AudioRecording[]) => {
+        set((state) => {
+          const device = state.devices.find((d) => d.id === id);
+          if (!device) return state;
+          const key = deviceKey(device);
+          // The one on screen: its list is the list of the page
+          if (state.device?.id === id) return { recordings, recordingsDeviceSerial: key };
+          return { recordingsByDevice: { ...state.recordingsByDevice, [key]: recordings } };
         });
       },
 
