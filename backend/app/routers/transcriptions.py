@@ -1754,16 +1754,35 @@ async def update_review_suggestion(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Apply a suggestion of the review where it was made, dismiss it, or reopen it."""
+    """Apply a suggestion of the review where it was made, dismiss it, or reopen it.
+
+    ``to`` puts the user's own words in place of what the review proposed
+    (before ``state`` is looked at, so both can come in one request).
+    """
     transcription = await _writable_transcription(db, transcription_id, current_user)
     record = _review_record(transcription)
+    segments = list(transcription.segments or [])
     try:
-        segments = transcript_review.set_suggestion(
-            record, list(transcription.segments or []), suggestion_id, payload.state
-        )
+        if payload.to is not None:
+            segments = transcript_review.edit_suggestion(record, segments, suggestion_id, payload.to)
+        if payload.state is not None:
+            segments = transcript_review.set_suggestion(record, segments, suggestion_id, payload.state)
     except transcript_review.ReviewError as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error))
     return await _keep_review(db, transcription, record, segments)
+
+
+@router.post("/{transcription_id}/review/suggestions/dismiss", response_model=TranscriptionResponse)
+async def dismiss_review_suggestions(
+    transcription_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Dismiss every suggestion still waiting for an answer. Nothing is undone."""
+    transcription = await _writable_transcription(db, transcription_id, current_user)
+    record = _review_record(transcription)
+    transcript_review.dismiss_open_suggestions(record)
+    return await _keep_review(db, transcription, record, list(transcription.segments or []))
 
 
 @router.delete("/{transcription_id}", status_code=status.HTTP_204_NO_CONTENT)

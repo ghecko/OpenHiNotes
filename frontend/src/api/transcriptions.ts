@@ -371,6 +371,16 @@ export const transcriptionsApi = {
     return apiClient.patch<Transcription>(`/transcriptions/${id}/review/suggestions/${suggestionId}`, { state });
   },
 
+  /** Put the user's own words in place of what a suggestion of the review proposes. */
+  async editReviewSuggestion(id: string, suggestionId: number, to: string): Promise<Transcription> {
+    return apiClient.patch<Transcription>(`/transcriptions/${id}/review/suggestions/${suggestionId}`, { to });
+  },
+
+  /** Dismiss every suggestion still waiting for an answer. Nothing is undone. */
+  async dismissReviewSuggestions(id: string): Promise<Transcription> {
+    return apiClient.post<Transcription>(`/transcriptions/${id}/review/suggestions/dismiss`, {});
+  },
+
   async queueTranscription(
     file: File,
     language: string = 'auto',

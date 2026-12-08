@@ -59,6 +59,8 @@ MAX_TOKENS = 2500
 MAX_SUGGESTIONS = 40
 MAX_SUGGESTION_WORDS = 5
 MAX_SUGGESTION_CHARS = 60
+# What the user types in place of a proposal may be longer than a proposal
+MAX_EDITED_CHARS = 200
 
 SYSTEM_PROMPT = (
     "You check the transcript of a recording for misheard words.\n\n"
@@ -246,7 +248,8 @@ def new_record(*, then_summarize: bool = False) -> dict:
         "error": None,
         # {"id", "from", "to", "segments": [index per replacement], "undone"}
         "corrections": [],
-        # {"id", "from", "to", "segments": [indices], "state": open|applied|dismissed}
+        # {"id", "from", "to", "segments": [indices], "state": open|applied|dismissed},
+        # plus "proposed" (what the review proposed) once the user changed "to"
         "suggestions": [],
         # Text of each changed segment before the review, and as the review
         # left it (a segment that no longer reads like that was edited since)
@@ -381,6 +384,55 @@ def set_suggestion(record: dict, segments: list, suggestion_id: int, state: str)
         entry["state"] = before
         raise ReviewError("The transcript no longer has these words where the review saw them")
     return segments
+
+
+def edit_suggestion(record: dict, segments: list, suggestion_id: int, to: str) -> list:
+    """Put the user's own words in place of what a suggestion proposes.
+
+    What the review proposed is kept as ``proposed``. A suggestion that is
+    applied is applied again with the new words.
+    """
+    entry = _entry(record["suggestions"], suggestion_id, "suggestion")
+    words = " ".join((to or "").split())
+    if not words:
+        raise ReviewError("Type what should stand there")
+    if len(words) > MAX_EDITED_CHARS:
+        raise ReviewError(f"At most {MAX_EDITED_CHARS} characters")
+    if words == entry["from"]:
+        raise ReviewError("That is what the transcript already says")
+    before = entry["to"]
+    if words == before:
+        return segments
+    from_review = entry.get("proposed", before)
+    entry["to"] = words
+    if words == from_review:
+        entry.pop("proposed", None)
+    else:
+        entry["proposed"] = from_review
+    if entry.get("state") != "applied":
+        return segments
+
+    segments, changed, edited = recompute(record, segments, only=set(entry["segments"]))
+    if not changed:
+        entry["to"] = before
+        if before == from_review:
+            entry.pop("proposed", None)
+        else:
+            entry["proposed"] = from_review
+        raise ReviewError(
+            "These passages were edited after the review: they are left as they are"
+            if edited else "Nothing to change"
+        )
+    return segments
+
+
+def dismiss_open_suggestions(record: dict) -> int:
+    """Dismiss every suggestion still waiting for an answer. The transcript does
+    not change: the suggestions applied stay applied. Returns how many were dismissed."""
+    waiting = [s for s in record["suggestions"] if s.get("state", "open") == "open"]
+    for suggestion in waiting:
+        suggestion["state"] = "dismissed"
+    return len(waiting)
 
 
 def undo_all(record: dict, segments: list) -> tuple[list, int]:
