@@ -299,7 +299,7 @@ class LLMService:
         """Resolve LLM settings from DB or fall back to env."""
         keys = (
             "llm_api_url", "llm_api_key", "llm_model", "llm_system_prompt",
-            "llm_reasoning_control", "llm_reasoning_default", "llm_extra_body",
+            "llm_reasoning_control", "llm_reasoning_default", "llm_reasoning_review", "llm_extra_body",
             "llm_idle_timeout", "llm_max_duration",
         )
         if db:
@@ -323,6 +323,7 @@ class LLMService:
             "llm_system_prompt": raw["llm_system_prompt"] or LLMService.DEFAULT_SYSTEM_PROMPT,
             "reasoning_control": control,
             "reasoning_default": (raw["llm_reasoning_default"] or "").strip(),
+            "reasoning_review": (raw["llm_reasoning_review"] or "").strip(),
             "extra_body": extra_body,
             "idle_timeout": _positive_float(raw["llm_idle_timeout"], LLMService.DEFAULT_IDLE_TIMEOUT),
             "max_duration": _positive_float(raw["llm_max_duration"], LLMService.DEFAULT_MAX_DURATION),

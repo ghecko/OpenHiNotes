@@ -443,6 +443,7 @@ async def run(transcription_id: uuid.UUID) -> None:
             async with asyncio.timeout(CHUNK_TIMEOUT):
                 result = await dictation.complete_lookup(
                     build_messages(lines, terms), max_tokens=MAX_TOKENS, cfg=cfg,
+                    level=cfg.get("reasoning_review"),
                 )
             vocabulary, suggestions = parse_answer(result.content)
             model, in_a_row = result.model, 0

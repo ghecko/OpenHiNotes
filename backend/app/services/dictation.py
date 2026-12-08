@@ -175,9 +175,12 @@ def quiet_reasoning(control: str) -> Optional[str]:
 _THINKS_ANYWAY: set = set()
 
 
-async def complete_lookup(messages: list, *, max_tokens: int, cfg: dict) -> LLMResult:
+async def complete_lookup(
+    messages: list, *, max_tokens: int, cfg: dict, level: Optional[str] = None,
+) -> LLMResult:
     """One LLM call for a lookup: the least thinking the configured model can
-    be asked for, and no more than ``max_tokens`` of answer.
+    be asked for, and no more than ``max_tokens`` of answer. ``level`` asks
+    for another thinking level instead, when the thinking control has it.
 
     ``max_tokens`` counts the reasoning as well. A model that thinks whatever
     it is asked spends the whole limit before it writes a word: the call is
@@ -185,8 +188,9 @@ async def complete_lookup(messages: list, *, max_tokens: int, cfg: dict) -> LLMR
     and that model is not given one again. The caller's timeout covers both
     calls.
     """
-    reasoning = quiet_reasoning(cfg["reasoning_control"])
-    model = (cfg["llm_api_url"], cfg["llm_model"], cfg["reasoning_control"])
+    control = cfg["reasoning_control"]
+    reasoning = level if level and level in reasoning_levels_for(control) else quiet_reasoning(control)
+    model = (cfg["llm_api_url"], cfg["llm_model"], control, reasoning)
     if model not in _THINKS_ANYWAY:
         try:
             return await LLMService.complete(

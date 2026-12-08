@@ -34,9 +34,11 @@ minutes of speech, with the model configured in **API Settings**).
 
 With a model that reasons before it answers, set **Thinking control** in
 **API Settings** (LLM generation): the review then asks for as little
-thinking as that control allows, none if it can. Without it the model thinks
-for every call. The review still works, it asks again without its own token
-limit when the model spends it on reasoning, but it takes much longer.
+thinking as that control allows, none if it can, whatever level summaries
+and the chat use. **Thinking level for Review with AI**, next to it, asks for
+another level. Without a thinking control the model thinks for every call.
+The review still works, it asks again without its own token limit when the
+model spends it on reasoning, but it takes much longer.
 
 Then, for anyone who can edit a transcription:
 

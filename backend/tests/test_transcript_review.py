@@ -407,6 +407,36 @@ def test_a_model_that_thinks_whatever_it_is_asked_still_reviews(env):
     assert all(s["text"].endswith("Kestrel") for s in t["segments"])
 
 
+def test_the_admin_sets_how_much_the_model_thinks_for_a_review(env):
+    def setting(key, value, expected=200):
+        r = env.client.put(f"/api/settings/{key}", json={"value": value}, headers=env.session("root"))
+        assert r.status_code == expected, r.text
+
+    def level_asked_for():
+        tid = _transcript(env, "alice", "We ship Kestral.")
+        asked = _llm(env, {"vocabulary": []})
+        assert env.client.post(f"/api/transcriptions/{tid}/review", headers=env.session("alice")).status_code == 202
+        _run(env, tid)
+        assert _get(env, "alice", tid)["review_status"] == "completed"
+        return asked[0]["reasoning_level"]
+
+    _switch(env)
+    _vocabulary(env, "alice", "Kestrel")
+    # No thinking control: nothing can be asked of the model
+    assert level_asked_for() is None
+    # A control and nothing else: as little thinking as it allows, whatever summaries use
+    setting("llm_reasoning_control", "enable_thinking")
+    setting("llm_reasoning_default", "on")
+    assert level_asked_for() == "off"
+    # The level the admin chose for reviews
+    setting("llm_reasoning_review", "on")
+    assert level_asked_for() == "on"
+    # A level the control does not have: as little as possible again
+    setting("llm_reasoning_control", "reasoning_effort")
+    assert level_asked_for() == "low"
+    setting("llm_reasoning_review", "a lot", expected=400)
+
+
 def test_the_automatic_summary_waits_for_the_review(env):
     _switch(env)
     _vocabulary(env, "alice", "Kestrel")
