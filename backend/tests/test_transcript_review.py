@@ -158,6 +158,62 @@ def test_a_suggestion_is_applied_only_when_the_user_says_so_and_can_be_reopened(
         review.set_suggestion(record, segments, suggestion["id"], "applied")
 
 
+def test_the_user_puts_their_own_words_in_place_of_a_proposal():
+    segments, record = _reviewed(["Ask Nour.", "Nour agreed."], suggestions=[(0, "Nour", "Noor"), (1, "Nour", "Noor")])
+    (suggestion,) = record["suggestions"]
+
+    # Not applied yet: only the proposal changes, and what the review said is kept
+    segments = review.edit_suggestion(record, segments, suggestion["id"], "  Nora   Lindqvist ")
+    assert _texts(segments) == ["Ask Nour.", "Nour agreed."]
+    assert (suggestion["to"], suggestion["proposed"], suggestion["state"]) == ("Nora Lindqvist", "Noor", "open")
+    segments = review.set_suggestion(record, segments, suggestion["id"], "applied")
+    assert _texts(segments) == ["Ask Nora Lindqvist.", "Nora Lindqvist agreed."]
+
+    # Applied: the new words replace the ones put there, and undoing still gives the original
+    segments = review.edit_suggestion(record, segments, suggestion["id"], "Nora")
+    assert _texts(segments) == ["Ask Nora.", "Nora agreed."] and suggestion["proposed"] == "Noor"
+    segments = review.set_suggestion(record, segments, suggestion["id"], "open")
+    assert _texts(segments) == ["Ask Nour.", "Nour agreed."]
+
+    # Back to what the review proposed: no longer an edited suggestion
+    review.edit_suggestion(record, segments, suggestion["id"], "Noor")
+    assert suggestion["to"] == "Noor" and "proposed" not in suggestion
+
+    for words, reason in (("   ", "Type what"), ("Nour", "already says"), ("x" * 201, "At most")):
+        with pytest.raises(review.ReviewError, match=reason):
+            review.edit_suggestion(record, segments, suggestion["id"], words)
+    assert suggestion["to"] == "Noor"
+    # A change of case alone is a correction like another
+    review.edit_suggestion(record, segments, suggestion["id"], "NOUR")
+    assert suggestion["to"] == "NOUR"
+
+    # Applied, then the passage was rewritten by hand: it is left alone and the proposal stays
+    segments, record = _reviewed(["Ask Nour."], suggestions=[(0, "Nour", "Noor")])
+    (suggestion,) = record["suggestions"]
+    segments = review.set_suggestion(record, segments, suggestion["id"], "applied")
+    segments[0] = {**segments[0], "text": "Rewritten."}
+    with pytest.raises(review.ReviewError, match="edited after the review"):
+        review.edit_suggestion(record, segments, suggestion["id"], "Nora")
+    assert suggestion["to"] == "Noor" and "proposed" not in suggestion
+
+
+def test_dismissing_all_leaves_the_applied_suggestions_and_the_text_alone():
+    segments, record = _reviewed(
+        ["Ask Nour about the release and the dock."],
+        suggestions=[(0, "Nour", "Noor"), (0, "release", "relief"), (0, "dock", "doc")],
+    )
+    noor, relief, doc = record["suggestions"]
+    segments = review.set_suggestion(record, segments, noor["id"], "applied")
+    review.set_suggestion(record, segments, doc["id"], "dismissed")
+
+    assert review.dismiss_open_suggestions(record) == 1
+    assert [s["state"] for s in record["suggestions"]] == ["applied", "dismissed", "dismissed"]
+    assert review.dismiss_open_suggestions(record) == 0
+    # A dismissed suggestion can still be reopened and applied
+    segments = review.set_suggestion(record, segments, relief["id"], "applied")
+    assert _texts(segments) == ["Ask Noor about the relief and the dock."]
+
+
 def test_word_timings_survive_a_correction_and_its_undo():
     words = [{"word": w, "start": i * 0.5, "end": i * 0.5 + 0.4, "score": 0.9} for i, w in enumerate("We ship Kestral today.".split())]
     segments = [{"start": 0.0, "end": 2.0, "text": "We ship Kestral today.", "words": words}]
@@ -358,6 +414,43 @@ def test_a_suggestion_is_applied_or_dismissed_by_the_user(env):
     assert r.json()["segments"][0]["text"] == "Ask Noor about the release."
     assert [s["state"] for s in r.json()["review"]["suggestions"]] == ["applied", "dismissed"]
     assert env.client.patch(f"/api/transcriptions/{tid}/review/suggestions/{noor}", json={"state": "maybe"}, headers=headers).status_code == 422
+
+
+def test_a_proposal_is_edited_and_the_rest_dismissed_at_once(env):
+    tid, _ = _reviewed_by_api(
+        env, "Ask Nour about the release and the dock.",
+        answer={"vocabulary": [], "suggestions": [
+            {"line": 0, "from": "Nour", "to": "Noor"}, {"line": 0, "from": "release", "to": "relief"}, {"line": 0, "from": "dock", "to": "doc"},
+        ]},
+    )
+    headers = env.session("alice")
+    url = f"/api/transcriptions/{tid}/review/suggestions"
+    noor, relief, doc = (s["id"] for s in _get(env, "alice", tid)["review"]["suggestions"])
+
+    # The proposal is wrong: the user's words, without applying yet
+    r = env.client.patch(f"{url}/{noor}", json={"to": "Nora"}, headers=headers)
+    assert r.status_code == 200, r.text
+    first = r.json()["review"]["suggestions"][0]
+    assert (first["to"], first["proposed"], first["state"]) == ("Nora", "Noor", "open")
+    assert r.json()["segments"][0]["text"] == "Ask Nour about the release and the dock."
+    # New words and "apply" in one request
+    r = env.client.patch(f"{url}/{relief}", json={"to": "release notes", "state": "applied"}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["segments"][0]["text"] == "Ask Nour about the release notes and the dock."
+    assert r.json()["text"] == "Ask Nour about the release notes and the dock."
+
+    # Nothing to do, words that change nothing: refused, and nothing is kept of the request
+    assert env.client.patch(f"{url}/{noor}", json={}, headers=headers).status_code == 422
+    assert env.client.patch(f"{url}/{noor}", json={"to": "Nour", "state": "applied"}, headers=headers).status_code == 409
+    assert env.client.patch(f"{url}/{noor}", json={"to": " "}, headers=headers).status_code == 409
+    assert _get(env, "alice", tid)["review"]["suggestions"][0]["state"] == "open"
+
+    # The others out of the way, without undoing anything
+    r = env.client.post(f"{url}/dismiss", headers=headers)
+    assert r.status_code == 200, r.text
+    assert [s["state"] for s in r.json()["review"]["suggestions"]] == ["dismissed", "applied", "dismissed"]
+    assert r.json()["segments"][0]["text"] == "Ask Nour about the release notes and the dock."
+    assert env.client.post(f"{url}/dismiss", headers=env.session("bob")).status_code == 403
 
 
 def test_a_long_transcript_is_reviewed_part_by_part_and_a_bad_part_is_only_skipped(env):
