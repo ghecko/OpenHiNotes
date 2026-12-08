@@ -1987,7 +1987,45 @@ async def batch_share(
             )
 
     shared = 0
-    skippe
+    skipped = 0
+    perm = (
+        PermissionLevel.write if payload.permission == "write" else PermissionLevel.read
+    )
+    for tid in payload.ids:
+        level = await PermissionService.get_permission_level(
+            db, current_user, ResourceType.transcription, tid
+        )
+        if level != "owner":
+            skipped += 1
+            continue
+
+        existing = await db.execute(
+            select(ResourceShare).where(
+                ResourceShare.resource_type == ResourceType.transcription,
+                ResourceShare.resource_id == tid,
+                ResourceShare.grantee_type == GranteeType.group,
+                ResourceShare.grantee_id == payload.group_id,
+            )
+        )
+        row = existing.scalars().first()
+        if row:
+            row.permission = perm
+            row.granted_by = current_user.id
+        else:
+            db.add(
+                ResourceShare(
+                    resource_type=ResourceType.transcription,
+                    resource_id=tid,
+                    grantee_type=GranteeType.group,
+                    grantee_id=payload.group_id,
+                    permission=perm,
+                    granted_by=current_user.id,
+                )
+            )
+        shared += 1
+
+    await db.commit()
+    return BatchResultResponse(affected=shared, skipped=skipped)
 
 
 # ============================================================
