@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.models.glossary import GlossaryTerm  # noqa: E402
 from app.services import dictation  # noqa: E402
-from app.services.llm import LLMError, LLMResult, LLMService  # noqa: E402
+from app.services.llm import LLMError, LLMOutputLimit, LLMResult, LLMService  # noqa: E402
 from test_api_keys import env  # noqa: E402,F401  (the app, its users and their API keys)
 
 
@@ -217,6 +217,42 @@ def test_an_llm_that_drags_on_is_cut(env):
     env.monkeypatch.setattr(LLMService, "complete", staticmethod(slow))
     r = _correct(env, env.session("alice"), "Je relance vox up.")
     assert r.status_code == 502 and "took more than" in r.json()["detail"]
+
+
+def test_a_model_that_spends_the_limit_on_thinking_is_asked_again_without_one(env):
+    _vocabulary(env, "alice", "VoxHub")
+    env.monkeypatch.setattr(dictation, "_THINKS_ANYWAY", set())
+    limits = []
+
+    async def thinks_first(messages, **kwargs):
+        limits.append(kwargs.get("max_tokens"))
+        if kwargs.get("max_tokens"):
+            raise LLMOutputLimit("The model hit its output token limit while thinking and produced no answer.")
+        return LLMResult(content='[{"from": "vox up", "to": "VoxHub"}]', reasoning="...", model="test-model", elapsed=0.4)
+
+    env.monkeypatch.setattr(LLMService, "complete", staticmethod(thinks_first))
+    r = _correct(env, env.session("alice"), "Je relance vox up.")
+    assert r.status_code == 200, r.text
+    assert r.json()["text"] == "Je relance VoxHub."
+    assert limits == [dictation.MAX_TOKENS, None]
+    # That model is not given a limit a second time
+    assert _correct(env, env.session("alice"), "Encore vox up.").json()["text"] == "Encore VoxHub."
+    assert limits == [dictation.MAX_TOKENS, None, None]
+
+
+def test_a_model_out_of_tokens_without_a_limit_of_ours_is_an_error(env):
+    _vocabulary(env, "alice", "VoxHub")
+    env.monkeypatch.setattr(dictation, "_THINKS_ANYWAY", set())
+    limits = []
+
+    async def never_answers(messages, **kwargs):
+        limits.append(kwargs.get("max_tokens"))
+        raise LLMOutputLimit("The model hit its output token limit while thinking and produced no answer.")
+
+    env.monkeypatch.setattr(LLMService, "complete", staticmethod(never_answers))
+    r = _correct(env, env.session("alice"), "Je relance vox up.")
+    assert r.status_code == 502 and "output token limit" in r.json()["detail"]
+    assert limits == [dictation.MAX_TOKENS, None]
 
 
 def test_empty_and_oversized_texts_are_refused(env):

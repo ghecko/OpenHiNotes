@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List, Dict, Any, Literal
 import uuid
 from datetime import datetime
@@ -178,6 +178,13 @@ class TranscriptionResponse(BaseModel):
     source_kind: Optional[str] = None
     source_device_serial: Optional[str] = None
     source_device_model: Optional[str] = None
+    # "used" / "ignored": what the transcription model did with the vocabulary
+    vocabulary_bias: Optional[str] = None
+    review_requested: bool = False
+    # None, pending, running, completed or failed
+    review_status: Optional[str] = None
+    # Corrections made and suggestions (see services/transcript_review.py)
+    review: Optional[Dict[str, Any]] = None
     created_at: datetime
     updated_at: datetime
     permission_level: Optional[str] = None
@@ -185,6 +192,23 @@ class TranscriptionResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+    @field_validator("review", mode="before")
+    @classmethod
+    def _without_undo_texts(cls, value):
+        # The texts kept for undoing stay on the server
+        from app.services.transcript_review import public
+        return public(value)
+
+
+class ReviewCorrectionUpdate(BaseModel):
+    """Take a correction of the review back (True), or make it again (False)."""
+    undone: bool
+
+
+class ReviewSuggestionUpdate(BaseModel):
+    """Apply a suggestion of the review, dismiss it, or reopen it."""
+    state: str = Field(pattern="^(open|applied|dismissed)$")
 
 
 class TranscriptionUpdate(BaseModel):
