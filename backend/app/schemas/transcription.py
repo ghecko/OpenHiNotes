@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Optional, List, Dict, Any, Literal
 import uuid
 from datetime import datetime
@@ -212,8 +212,16 @@ class ReviewCorrectionUpdate(BaseModel):
 
 
 class ReviewSuggestionUpdate(BaseModel):
-    """Apply a suggestion of the review, dismiss it, or reopen it."""
-    state: str = Field(pattern="^(open|applied|dismissed)$")
+    """Apply a suggestion of the review, dismiss it or reopen it (``state``),
+    and/or put the user's own words in place of what it proposes (``to``)."""
+    state: Optional[str] = Field(default=None, pattern="^(open|applied|dismissed)$")
+    to: Optional[str] = Field(default=None, max_length=400)
+
+    @model_validator(mode="after")
+    def _something_to_do(self):
+        if self.state is None and self.to is None:
+            raise ValueError("Give a state, new words, or both")
+        return self
 
 
 class TranscriptionUpdate(BaseModel):
