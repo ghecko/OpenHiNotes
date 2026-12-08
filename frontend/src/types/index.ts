@@ -168,7 +168,10 @@ export interface ReviewCorrection {
 export interface ReviewSuggestion {
   id: number;
   from: string;
+  /** What would stand there: the review's proposal, or the user's own words */
   to: string;
+  /** What the review proposed, once the user put other words in `to` */
+  proposed?: string;
   segments: number[];
   state: 'open' | 'applied' | 'dismissed';
 }

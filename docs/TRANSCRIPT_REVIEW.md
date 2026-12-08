@@ -17,10 +17,16 @@ language model reads it and says where a term of your
 - **Other words are only suggested.** When a word is clearly a recognition
   error but no vocabulary term fits, the review lists it. Nothing changes
   until you apply it; "Apply and remember" also adds it to the vocabulary, so
-  that the next review knows the term.
+  that the next review knows the term. When the proposal is not the right
+  word, **Edit** lets you type what should stand there before applying (the
+  list keeps what the review proposed). **Dismiss all** puts aside the
+  suggestions still waiting; what you applied stays applied, and a dismissed
+  suggestion can be shown and reopened.
 - **Everything can be undone**, one correction at a time (everywhere it was
   made) or all at once. A passage you edited after the review is left as you
   wrote it.
+- **Hide details** puts the lists out of sight for that transcription (in
+  this browser) and undoes nothing; the summary line stays.
 - Word timings are kept, as for any edit of a transcript.
 
 The first reviews find little: they can only put back what the vocabulary
@@ -63,6 +69,8 @@ for next time**.
 | `POST /api/transcriptions/{id}/review` | Start a review (202); poll the transcription for `review_status` and `review` |
 | `PATCH /api/transcriptions/{id}/review/corrections/{n}` `{"undone": true}` | Take one correction back, or make it again |
 | `PATCH /api/transcriptions/{id}/review/suggestions/{n}` `{"state": "applied"}` | Apply, dismiss (`dismissed`) or reopen (`open`) a suggestion |
+| `PATCH /api/transcriptions/{id}/review/suggestions/{n}` `{"to": "the right words"}` | Put your own words in place of the proposal (with `state` in the same request to apply at once). The review's proposal is kept as `proposed` |
+| `POST /api/transcriptions/{id}/review/suggestions/dismiss` | Dismiss every suggestion still open; nothing is undone |
 | `POST /api/transcriptions/{id}/review/undo` | Take back everything the review changed |
 
 `review_status` is `pending`, `running`, `completed` or `failed`; `review`
