@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Layout } from '@/components/Layout';
 import { TranscribeModal } from '@/components/TranscribeModal';
 import { Transcription } from '@/types';
+import { playableAudio } from '@/utils/playableAudio';
 import {
   Upload as UploadIcon,
   Mic,
@@ -97,6 +98,15 @@ export function Upload() {
     const url = URL.createObjectURL(file);
     setUploadedUrl(url);
     setIsPlayingUpload(false);
+    // An .hda taken from an H1: the preview needs the version browsers decode
+    playableAudio(file).then((playable) => {
+      if (playable === file) return;
+      setUploadedUrl((current) => {
+        if (current !== url) return current;
+        URL.revokeObjectURL(url);
+        return URL.createObjectURL(playable);
+      });
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [uploadedUrl]);
 
