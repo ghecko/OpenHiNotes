@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Usb, Battery, BatteryCharging, Clock, Unplug, HardDrive, AlertCircle, CheckCircle } from 'lucide-react';
+import { Usb, Battery, BatteryCharging, Clock, Unplug, HardDrive, AlertCircle, CheckCircle, Plus } from 'lucide-react';
 import { Layout } from '@/components/Layout';
 import { DeviceSettingsPanel } from '@/components/DeviceSettingsPanel';
 import { KnownDevicesCard } from '@/components/KnownDevicesCard';
@@ -144,6 +144,14 @@ export function Device() {
               className="flex items-center gap-1.5 px-4 py-2 bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-900 dark:text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
             >
               <Unplug className="w-4 h-4" /> Disconnect
+            </button>
+            <button
+              onClick={connectDevice}
+              disabled={isLoading}
+              title="Connect one more HiDock next to this one. Both stay connected."
+              className="flex items-center gap-1.5 px-4 py-2 bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-900 dark:text-white rounded-lg font-medium text-sm transition-colors disabled:opacity-50"
+            >
+              <Plus className="w-4 h-4" /> Connect another
             </button>
           </div>
         </div>

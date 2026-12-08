@@ -12,6 +12,10 @@ import { deviceKey } from '@/utils/audioLocation';
 
 interface AppState {
   device: HiDockDevice | null;
+  /** Every HiDock connected right now. `device` is the one the app shows. */
+  devices: HiDockDevice[];
+  /** File lists of connected HiDocks that are not shown, to come back to them at once. */
+  recordingsByDevice: Record<string, AudioRecording[]>;
   recordings: AudioRecording[];
   /** Key of the device `recordings` was read from; null until a list is loaded. */
   recordingsDeviceSerial: string | null;
@@ -30,6 +34,14 @@ interface AppState {
   recordingCollections: Record<string, string>; // fileName → collectionId
 
   setDevice: (device: HiDockDevice | null) => void;
+  /** A HiDock is connected. `show` makes it the one shown (it is anyway when none is). */
+  deviceConnected: (device: HiDockDevice, show?: boolean) => void;
+  /** A HiDock went away. Another connected one, if any, is shown instead. */
+  deviceGone: (id: string) => void;
+  /** Show another connected HiDock. */
+  showDevice: (id: string) => void;
+  /** The file list kept for a HiDock that is not shown is out of date. */
+  forgetRecordings: (id: string | null) => void;
   setRecordings: (recordings: AudioRecording[]) => void;
   setKnownDevices: (devices: KnownDevice[]) => void;
   setRecordingState: (state: RecordingState | null) => void;
@@ -47,10 +59,35 @@ interface AppState {
   removeRecordingCollection: (fileName: string) => void;
 }
 
+/** What changes when `device` becomes the HiDock the app shows. */
+function shownDevice(state: AppState, device: HiDockDevice | null): Partial<AppState> {
+  const base = { device, isDeviceConnected: device?.connected ?? false };
+  const from = state.recordingsDeviceSerial;
+  const to = device ? deviceKey(device) : null;
+  // The same HiDock, or no list on screen: the list stays as it is
+  if (!device || from === null || from === to) return base;
+  // Another HiDock than the one the file list came from. That list is kept
+  // while its device stays connected, to come back to it at once; this
+  // device's own list comes back if it was read before, otherwise the list
+  // is empty until it is read from the device.
+  const lists = { ...state.recordingsByDevice };
+  if (state.devices.some((d) => deviceKey(d) === from)) lists[from] = state.recordings;
+  const known = to !== null ? lists[to] : undefined;
+  return {
+    ...base,
+    recordingsByDevice: lists,
+    recordings: known ?? [],
+    recordingsDeviceSerial: known ? to : null,
+    selectedRecordings: [],
+  };
+}
+
 export const useAppStore = create<AppState>()(
   persist(
     (set) => ({
       device: null,
+      devices: [],
+      recordingsByDevice: {},
       recordings: [],
       recordingsDeviceSerial: null,
       knownDevices: [],
@@ -64,16 +101,53 @@ export const useAppStore = create<AppState>()(
       recordingCollections: {},
 
       setDevice: (device: HiDockDevice | null) => {
+        set((state) => ({
+          ...shownDevice(state, device),
+          // Its details (storage, firmware) stay up to date in the list too
+          devices: device ? state.devices.map((d) => (d.id === device.id ? device : d)) : state.devices,
+        }));
+      },
+
+      deviceConnected: (device: HiDockDevice, show = false) => {
         set((state) => {
-          // A different HiDock than the one the file list came from: that
-          // list says nothing about this device, drop it.
-          const otherDevice = !!device && state.recordingsDeviceSerial !== null
-            && state.recordingsDeviceSerial !== deviceKey(device);
-          return {
-            device,
-            isDeviceConnected: device?.connected ?? false,
-            ...(otherDevice ? { recordings: [], recordingsDeviceSerial: null, selectedRecordings: [] } : {}),
-          };
+          const known = state.devices.some((d) => d.id === device.id);
+          const devices = known
+            ? state.devices.map((d) => (d.id === device.id ? device : d))
+            : [...state.devices, device];
+          // A list kept from an earlier connection may have missed recordings
+          const lists = { ...state.recordingsByDevice };
+          if (!known) delete lists[deviceKey(device)];
+          const base = { ...state, devices, recordingsByDevice: lists };
+          const showIt = show || !state.device?.connected || state.device.id === device.id;
+          return { devices, recordingsByDevice: lists, ...(showIt ? shownDevice(base, device) : {}) };
+        });
+      },
+
+      deviceGone: (id: string) => {
+        set((state) => {
+          const gone = state.devices.find((d) => d.id === id);
+          const devices = state.devices.filter((d) => d.id !== id);
+          const next = state.device?.id === id ? shownDevice(state, devices[0] ?? null) : {};
+          const lists = { ...(next.recordingsByDevice ?? state.recordingsByDevice) };
+          if (gone) delete lists[deviceKey(gone)];
+          return { ...next, devices, recordingsByDevice: lists };
+        });
+      },
+
+      showDevice: (id: string) => {
+        set((state) => {
+          const device = state.devices.find((d) => d.id === id);
+          return device ? shownDevice(state, device) : state;
+        });
+      },
+
+      forgetRecordings: (id: string | null) => {
+        set((state) => {
+          const device = state.devices.find((d) => d.id === id);
+          if (!device || !(deviceKey(device) in state.recordingsByDevice)) return state;
+          const lists = { ...state.recordingsByDevice };
+          delete lists[deviceKey(device)];
+          return { recordingsByDevice: lists };
         });
       },
 

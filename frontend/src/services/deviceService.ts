@@ -494,7 +494,7 @@ function parseFileRecord(
 
 // ========================================================================
 
-class DeviceService {
+export class DeviceService {
   private device: USBDevice | null = null;
   private sequenceId = 0;
   private receiveBuffer = new GrowableBuffer();
@@ -1490,4 +1490,152 @@ class DeviceService {
   }
 }
 
-export const deviceService = new DeviceService();
+// ---- Several HiDocks at once ----
+//
+// Each HiDock that is plugged in has its own DeviceService: its own USB
+// handle, receive buffer and command queue, so two devices never share a
+// conversation. Most of the app works with one device at a time, the one it
+// shows: `deviceService` forwards to that one. `recorderService` forwards to
+// the device whose recording can be started and stopped from here, which
+// need not be the one shown (a P1 next to an H1).
+
+function sameUsbDevice(a: USBDevice, b: USBDevice): boolean {
+  return a === b || (!!a.serialNumber && a.serialNumber === b.serialNumber && a.productId === b.productId);
+}
+
+class DeviceManager {
+  /** Open connections, by HiDockDevice.id, in the order they were made. */
+  private connections = new Map<string, { service: DeviceService; usb: USBDevice; info: HiDockDevice }>();
+  private connecting: { usb: USBDevice; attempt: Promise<HiDockDevice> }[] = [];
+  private shown: string | null = null;
+  /** Answers "not connected" while no HiDock is. */
+  private readonly idle = new DeviceService();
+
+  private entryOf(usb: USBDevice) {
+    for (const [id, c] of this.connections) if (sameUsbDevice(c.usb, usb)) return { id, ...c };
+    return null;
+  }
+
+  /** Whether this USB device is connected, or being connected. */
+  has(usb: USBDevice): boolean {
+    return !!this.entryOf(usb) || this.connecting.some((c) => sameUsbDevice(c.usb, usb));
+  }
+
+  /** Connect one more HiDock. A device that is already connected keeps its connection. */
+  connect(usb: USBDevice): Promise<HiDockDevice> {
+    const existing = this.entryOf(usb);
+    if (existing && existing.service.isConnected()) return Promise.resolve(existing.info);
+    const pending = this.connecting.find((c) => sameUsbDevice(c.usb, usb));
+    if (pending) return pending.attempt;
+    const attempt = (async () => {
+      try {
+        const service = new DeviceService();
+        const info = await service.connectDevice(usb);
+        this.connections.set(info.id, { service, usb, info });
+        if (!this.shown || !this.connections.has(this.shown)) this.shown = info.id;
+        return info;
+      } finally {
+        this.connecting = this.connecting.filter((c) => c.usb !== usb);
+      }
+    })();
+    this.connecting.push({ usb, attempt });
+    return attempt;
+  }
+
+  private forget(id: string): void {
+    this.connections.delete(id);
+    if (this.shown === id) this.shown = this.connections.keys().next().value ?? null;
+  }
+
+  /** A USB device was unplugged. Returns the id it was connected under, or null when it was not ours. */
+  handleUnplug(usb: USBDevice): string | null {
+    for (const [id, c] of this.connections) {
+      if (c.service.handleUnplug(usb)) {
+        this.forget(id);
+        return id;
+      }
+    }
+    return null;
+  }
+
+  /** Close the connection to one HiDock; the others stay as they are. */
+  async disconnect(id: string): Promise<void> {
+    const connection = this.connections.get(id);
+    if (!connection) return;
+    this.forget(id);
+    await connection.service.disconnectDevice();
+  }
+
+  /** Make another connected HiDock the one the app shows. False when it is not connected. */
+  show(id: string): boolean {
+    if (!this.connections.has(id)) return false;
+    this.shown = id;
+    return true;
+  }
+
+  shownId(): string | null {
+    return this.shown;
+  }
+
+  ids(): string[] {
+    return [...this.connections.keys()];
+  }
+
+  usbOf(id: string): USBDevice | null {
+    return this.connections.get(id)?.usb ?? null;
+  }
+
+  /** The connection to one HiDock, null when it is not connected. */
+  service(id: string): DeviceService | null {
+    return this.connections.get(id)?.service ?? null;
+  }
+
+  /** The connection the app shows (one that answers "not connected" when there is none). */
+  current(): DeviceService {
+    return (this.shown && this.connections.get(this.shown)?.service) || this.idle;
+  }
+
+  /**
+   * The HiDock that can be told to record: the one shown when it can,
+   * otherwise the first connected one that can. Falls back to the one shown.
+   */
+  recorder(): { id: string | null; service: DeviceService } {
+    const order = [...(this.shown ? [this.shown] : []), ...this.connections.keys()];
+    for (const id of order) {
+      const service = this.connections.get(id)?.service;
+      if (service && service.isConnected() && service.getCapabilities().recordingControl) return { id, service };
+    }
+    return { id: this.shown, service: this.current() };
+  }
+}
+
+export const deviceManager = new DeviceManager();
+
+/**
+ * A DeviceService that forwards every call to whichever connection `target`
+ * names at that moment. Opening and closing a connection go through the
+ * manager, so that a caller written for a single device still leaves the
+ * other devices alone.
+ */
+function forwardTo(target: () => DeviceService): DeviceService {
+  return new Proxy({} as DeviceService, {
+    get(_, prop) {
+      if (prop === 'connectDevice') return (usb: USBDevice) => deviceManager.connect(usb);
+      if (prop === 'handleUnplug') return (usb: USBDevice) => deviceManager.handleUnplug(usb) !== null;
+      if (prop === 'disconnectDevice') {
+        return async () => {
+          const id = deviceManager.shownId();
+          if (id) await deviceManager.disconnect(id);
+        };
+      }
+      const service = target();
+      const value = Reflect.get(service, prop, service);
+      return typeof value === 'function' ? value.bind(service) : value;
+    },
+  });
+}
+
+/** The HiDock the app shows. */
+export const deviceService = forwardTo(() => deviceManager.current());
+/** The HiDock that can be told to record (see DeviceManager.recorder). */
+export const recorderService = forwardTo(() => deviceManager.recorder().service);

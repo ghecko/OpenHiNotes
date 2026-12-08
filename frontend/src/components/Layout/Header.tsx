@@ -9,6 +9,8 @@ import { NotificationsBell } from '@/components/NotificationsBell';
 import { OneShotTranscribeModal } from '@/components/OneShotTranscribeModal';
 import { deviceKey, deviceLabel } from '@/utils/audioLocation';
 import { RecordingControl } from '@/components/RecordingControl';
+import { deviceManager } from '@/services/deviceService';
+import { showHiDock } from '@/hooks/useDeviceConnection';
 
 interface HeaderProps {
   title?: string;
@@ -17,8 +19,11 @@ interface HeaderProps {
 export function Header({ title }: HeaderProps) {
   const navigate = useNavigate();
   const { user, logout } = useAuthStore();
-  const { theme, setTheme, device, knownDevices, recording } = useAppStore();
-  const recordingFile = recording?.fileName ?? null;
+  const { theme, setTheme, device, devices, knownDevices, recording } = useAppStore();
+  // With several HiDocks connected, the one recording need not be the one shown
+  const recorderId = recording ? deviceManager.recorder().id : null;
+  const recordingFile = recording && (!recorderId || recorderId === device?.id) ? recording.fileName : null;
+  const otherDevices = devices.filter((d) => d.id !== device?.id);
   const { toggleMobileMenu } = useLayoutStore();
   const deviceConnected = device?.connected ?? false;
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -82,6 +87,23 @@ export function Header({ title }: HeaderProps) {
             </span>
           </button>
         )}
+        {/* The other HiDocks that are connected: one click shows them instead */}
+        {otherDevices.map((other) => {
+          const label = deviceLabel(deviceKey(other), other.deviceModel, knownDevices);
+          const isRecording = recorderId === other.id;
+          return (
+            <button
+              key={other.id}
+              data-testid="other-device"
+              onClick={() => showHiDock(other.id)}
+              title={`${label} is connected too${isRecording ? ' and is recording' : ''}. Click to show its recordings and settings.`}
+              className="flex items-center gap-2 px-2 sm:px-3 py-1.5 border rounded-full transition-colors bg-white hover:bg-gray-100 dark:bg-gray-800 dark:hover:bg-gray-700 border-gray-300 dark:border-gray-600"
+            >
+              <span className={`inline-flex rounded-full h-2 w-2 ${isRecording ? 'bg-red-500' : 'bg-green-500'}`} />
+              <span className="hidden sm:inline text-xs font-medium text-gray-600 dark:text-gray-300">{label}</span>
+            </button>
+          );
+        })}
 
         <RecordingControl />
 
