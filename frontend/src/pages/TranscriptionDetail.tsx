@@ -15,6 +15,7 @@ import { useAppStore } from '@/store/useAppStore';
 import { useDeviceConnection } from '@/hooks/useDeviceConnection';
 import { findOnConnectedDevices, holderOf, useAudioLocator, useRecordingHolder } from '@/hooks/useDeviceFiles';
 import { deviceManager, deviceService } from '@/services/deviceService';
+import { playableAudio } from '@/utils/playableAudio';
 import {
   Transcription, Summary, SummaryTemplate, Collection, VoiceSources,
   LlmFeatures, ReasoningLevel, ACTIVE_SUMMARY_STATUSES,
@@ -268,6 +269,8 @@ export function TranscriptionDetail() {
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [loadAudioProgress, setLoadAudioProgress] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  // Why the browser stopped playing, when it did
+  const [audioError, setAudioError] = useState<string | null>(null);
   const [playbackTime, setPlaybackTime] = useState(0);
   const [audioDuration, setAudioDuration] = useState(0);
   const [volume, setVolume] = useState(1);
@@ -672,10 +675,22 @@ export function TranscriptionDetail() {
 
   // Create / revoke object URL from blob
   useEffect(() => {
+    setAudioError(null);
+    setIsPlaying(false);
     if (!audioBlob) { setAudioSrc(''); return; }
-    const url = URL.createObjectURL(audioBlob);
-    setAudioSrc(url);
-    return () => URL.revokeObjectURL(url);
+    // The element gets a version every browser decodes (the MP3 of an H1 is
+    // rewritten); saving and downloading keep the blob as it came.
+    let url = '';
+    let cancelled = false;
+    playableAudio(audioBlob).then((playable) => {
+      if (cancelled) return;
+      url = URL.createObjectURL(playable);
+      setAudioSrc(url);
+    });
+    return () => {
+      cancelled = true;
+      if (url) URL.revokeObjectURL(url);
+    };
   }, [audioBlob]);
 
 
@@ -811,17 +826,22 @@ export function TranscriptionDetail() {
   const togglePlayback = useCallback(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    if (isPlaying) { audio.pause(); } else { audio.play(); }
-    setIsPlaying(!isPlaying);
-  }, [isPlaying]);
+    // The button follows the element (onPlay / onPause below), which also
+    // stops by itself: at the end, or when it cannot decode what it is given
+    if (audio.paused) {
+      audio.play().catch((err) => console.warn('[OpenHiNotes] Playback did not start:', err));
+    } else {
+      audio.pause();
+    }
+  }, []);
 
   const handleSeekAudio = useCallback((time: number) => {
     const audio = audioRef.current;
     if (!audio) return;
     audio.currentTime = time;
     setPlaybackTime(time);
-    if (!isPlaying) { audio.play(); setIsPlaying(true); }
-  }, [isPlaying]);
+    if (audio.paused) audio.play().catch((err) => console.warn('[OpenHiNotes] Playback did not start:', err));
+  }, []);
 
   const handleSeekSlider = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const t = parseFloat(e.target.value);
@@ -1439,7 +1459,19 @@ ${summary.content}
               const d = e.currentTarget.duration;
               if (isFinite(d) && d > 0) setAudioDuration(d);
             }}
+            onPlay={() => { setIsPlaying(true); setAudioError(null); }}
+            onPause={() => setIsPlaying(false)}
             onEnded={() => setIsPlaying(false)}
+            onError={(e) => {
+              const error = e.currentTarget.error;
+              console.warn('[OpenHiNotes] The audio element stopped:', error?.code, error?.message);
+              setIsPlaying(false);
+              setAudioError(
+                error?.code === 3 ? 'The browser could not decode this audio'
+                  : error?.code === 4 ? 'The browser cannot play this audio format'
+                    : 'Playback failed',
+              );
+            }}
           />
         )}
         {transcription.status === 'completed' && (
@@ -1491,6 +1523,11 @@ ${summary.content}
                     <span className="ml-2 inline-flex items-center gap-1 text-[10px] font-medium text-primary-600 dark:text-primary-400">
                       <Disc3 className="w-3 h-3 animate-spin" />
                       Playing
+                    </span>
+                  )}
+                  {audioError && (
+                    <span role="alert" className="ml-2 text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                      {audioError}
                     </span>
                   )}
                   <span className="ml-auto inline-flex items-center gap-2">

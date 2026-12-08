@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { Play, Pause, Volume2, Keyboard, X } from 'lucide-react';
+import { playableAudio } from '@/utils/playableAudio';
 
 interface AudioPlayerProps {
   src: string | Blob;
@@ -151,9 +152,18 @@ export function AudioPlayer({ src, fileName, autoPlay = false, onClose }: AudioP
       setAudioSrc(src);
       return;
     }
-    const url = URL.createObjectURL(src);
-    setAudioSrc(url);
-    return () => URL.revokeObjectURL(url);
+    // A blob goes to the element in a form every browser decodes (see playableAudio)
+    let url = '';
+    let cancelled = false;
+    playableAudio(src).then((playable) => {
+      if (cancelled) return;
+      url = URL.createObjectURL(playable);
+      setAudioSrc(url);
+    });
+    return () => {
+      cancelled = true;
+      if (url) URL.revokeObjectURL(url);
+    };
   }, [src]);
 
   // Auto-start when a new source is set (the click on "Play" in the list is
