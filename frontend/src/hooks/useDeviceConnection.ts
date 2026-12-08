@@ -181,8 +181,13 @@ export function useDeviceConnection() {
   }, [setRecordings]);
 
   const downloadRecording = useCallback(
-    async (fileName: string, fileSize: number, onProgress?: (percent: number) => void, fileVersion?: number) => {
-      if (!deviceService.isConnected()) {
+    async (
+      fileName: string, fileSize: number, onProgress?: (percent: number) => void, fileVersion?: number,
+      // The connected HiDock that holds the file, when it is not the one shown
+      deviceId?: string,
+    ) => {
+      const service = (deviceId && deviceManager.service(deviceId)) || deviceService;
+      if (!service.isConnected()) {
         setError('Device not connected');
         return null;
       }
@@ -191,7 +196,7 @@ export function useDeviceConnection() {
       setError(null);
 
       try {
-        const blob = await deviceService.downloadFile(fileName, fileSize, onProgress, fileVersion);
+        const blob = await service.downloadFile(fileName, fileSize, onProgress, fileVersion);
         return blob;
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Failed to download recording';
