@@ -127,7 +127,17 @@ def apply(text: str, proposals: list[dict[str, str]], terms: list[GlossaryTerm])
         if len(heard) > MAX_HEARD_CHARS or len(heard.split()) > MAX_HEARD_WORDS:
             continue
         wanted.append((heard, term))
-    wanted.sort(key=lambda pair: len(pair[0]), reverse=True)
+    return replace_whole_words(text, wanted)
+
+
+def replace_whole_words(text: str, wanted: list[tuple[str, str]]) -> tuple[str, list[Replacement]]:
+    """Replace each ``(heard, by)`` pair wherever ``heard`` stands as whole words.
+
+    All pairs are located in ``text`` as it is, longest first, and never
+    overlap: a replacement cannot feed another one. A pair found more than
+    ``MAX_PER_PROPOSAL`` times is left alone.
+    """
+    wanted = sorted(wanted, key=lambda pair: len(pair[0]), reverse=True)
 
     taken: list[tuple[int, int, str]] = []
     for heard, term in wanted:

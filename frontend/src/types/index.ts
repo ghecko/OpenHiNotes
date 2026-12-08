@@ -135,10 +135,59 @@ export interface Transcription {
   source_device_model?: string | null;
   /** Where the audio came from; null on combined recordings and rows created before it was recorded. */
   source_kind?: 'device' | 'upload' | 'recording' | null;
+  /** What the transcription model did with the vocabulary it was sent; null when none was sent */
+  vocabulary_bias?: 'used' | 'ignored' | null;
+  /** The review by the LLM was asked for when the transcription was queued */
+  review_requested?: boolean;
+  /** null when the transcript was never reviewed */
+  review_status?: ReviewStatus | null;
+  review?: TranscriptReview | null;
   created_at: string;
   updated_at: string;
   permission_level?: PermissionLevel | null;
   shared_by?: string | null;
+}
+
+export type ReviewStatus = 'pending' | 'running' | 'completed' | 'failed';
+
+/** A vocabulary term the review put back, everywhere it did */
+export interface ReviewCorrection {
+  id: number;
+  /** The words that were in the transcript */
+  from: string;
+  /** The vocabulary term */
+  to: string;
+  /** One segment index per replacement made */
+  segments: number[];
+  undone: boolean;
+}
+
+/** Words the review found suspicious without a vocabulary term to put there: applied only by the user */
+export interface ReviewSuggestion {
+  id: number;
+  from: string;
+  to: string;
+  segments: number[];
+  state: 'open' | 'applied' | 'dismissed';
+}
+
+/** What the review of a transcript by the LLM did (Transcription.review) */
+export interface TranscriptReview {
+  requested_at: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  model: string | null;
+  seconds: number;
+  /** Vocabulary terms the review worked with */
+  terms: number;
+  /** Parts the transcript was cut into, and how many are done */
+  chunks: number;
+  chunks_done: number;
+  error: string | null;
+  corrections: ReviewCorrection[];
+  suggestions: ReviewSuggestion[];
+  /** After "undo all": passages left alone because they were edited since */
+  left_edited?: number;
 }
 
 // Access control types
@@ -408,6 +457,8 @@ export interface QueueSSEEvent {
   queue_position?: number;
   error?: string;
   auto_summarize?: boolean;
+  /** A review by the LLM starts now (it was asked for with the transcription) */
+  review?: boolean;
 }
 
 // Voice fingerprinting

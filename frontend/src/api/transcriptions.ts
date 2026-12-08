@@ -339,6 +339,30 @@ export const transcriptionsApi = {
 
   // ── Queue endpoints ──
 
+  /** Start the review of the transcript by the LLM (it runs in the background: poll the transcription). */
+  async startReview(id: string): Promise<Transcription> {
+    return apiClient.post<Transcription>(`/transcriptions/${id}/review`, {});
+  },
+
+  /** Take back everything the review changed. */
+  async undoReview(id: string): Promise<Transcription> {
+    return apiClient.post<Transcription>(`/transcriptions/${id}/review/undo`, {});
+  },
+
+  /** Take one correction of the review back everywhere, or make it again. */
+  async setReviewCorrection(id: string, correctionId: number, undone: boolean): Promise<Transcription> {
+    return apiClient.patch<Transcription>(`/transcriptions/${id}/review/corrections/${correctionId}`, { undone });
+  },
+
+  /** Apply a suggestion of the review, dismiss it, or reopen it. */
+  async setReviewSuggestion(
+    id: string,
+    suggestionId: number,
+    state: 'open' | 'applied' | 'dismissed',
+  ): Promise<Transcription> {
+    return apiClient.patch<Transcription>(`/transcriptions/${id}/review/suggestions/${suggestionId}`, { state });
+  },
+
   async queueTranscription(
     file: File,
     language: string = 'auto',
@@ -350,11 +374,14 @@ export const transcriptionsApi = {
     /** Where the audio comes from: the HiDock it was pulled from, or how it
      *  got into the browser (uploaded file, microphone recording). */
     source?: { serial?: string; model?: string | null; kind?: 'upload' | 'recording' } | null,
+    /** Have the LLM put the vocabulary back once the transcript is there */
+    review: boolean = false,
   ): Promise<Transcription> {
     const extraFields: Record<string, string> = {
       language,
       keep_audio: keepAudio.toString(),
       auto_summarize: autoSummarize.toString(),
+      review: review.toString(),
     };
     if (source?.serial) {
       extraFields.source_device_serial = source.serial;
@@ -571,6 +598,7 @@ export const transcriptionsApi = {
       templateId?: string;
       recordingType?: 'record' | 'whisper';
       numSpeakers?: number | null;
+      review?: boolean;
     } = {},
   ): Promise<Transcription> {
     if (files.length < 2) {
@@ -585,6 +613,7 @@ export const transcriptionsApi = {
     if (options.keepAudio !== undefined) form.append('keep_audio', String(options.keepAudio));
     if (options.autoSummarize !== undefined) form.append('auto_summarize', String(options.autoSummarize));
     if (options.templateId) form.append('template_id', options.templateId);
+    if (options.review) form.append('review', 'true');
     if (options.recordingType) form.append('recording_type', options.recordingType);
     if (options.numSpeakers && options.numSpeakers > 0) form.append('num_speakers', String(options.numSpeakers));
 

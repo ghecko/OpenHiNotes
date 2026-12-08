@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { Layout } from '@/components/Layout';
 import { settingsApi } from '@/api/settings';
 import { voiceProfilesApi } from '@/api/voiceProfiles';
-import { Server, Fingerprint, Users, KeyRound, CheckCircle, AlertCircle } from 'lucide-react';
+import { Server, Fingerprint, Users, KeyRound, CheckCircle, AlertCircle, Sparkles } from 'lucide-react';
 import { AdminApiKeysList } from '@/components/ApiKeysCard';
 
 export function FeatureSettings({ embedded }: { embedded?: boolean }) {
@@ -30,6 +30,10 @@ export function FeatureSettings({ embedded }: { embedded?: boolean }) {
   const [apiKeysEnabled, setApiKeysEnabled] = useState(false);
   const [savingApiKeys, setSavingApiKeys] = useState(false);
 
+  // Review of transcripts by the LLM
+  const [reviewEnabled, setReviewEnabled] = useState(false);
+  const [savingReview, setSavingReview] = useState(false);
+
   useEffect(() => {
     loadAudio();
     loadVoiceFingerprinting();
@@ -54,6 +58,8 @@ export function FeatureSettings({ embedded }: { embedded?: boolean }) {
       setRetentionEnabled(retention?.value?.toLowerCase() === 'true');
       const apiKeys = data.find((s) => s.key === 'api_keys_enabled');
       setApiKeysEnabled(apiKeys?.value?.toLowerCase() === 'true');
+      const review = data.find((s) => s.key === 'transcript_review_enabled');
+      setReviewEnabled(review?.value?.toLowerCase() === 'true');
     } catch {
       // ignore
     }
@@ -152,6 +158,20 @@ export function FeatureSettings({ embedded }: { embedded?: boolean }) {
       setMessage({ type: 'error', text: 'Failed to update group creation setting' });
     } finally {
       setSavingGroups(false);
+    }
+  };
+
+  const handleToggleReview = async () => {
+    setSavingReview(true);
+    try {
+      const newValue = !reviewEnabled;
+      await settingsApi.updateSetting('transcript_review_enabled', newValue ? 'true' : 'false');
+      setReviewEnabled(newValue);
+      setMessage({ type: 'success', text: `Review with AI ${newValue ? 'enabled' : 'disabled'}` });
+    } catch {
+      setMessage({ type: 'error', text: 'Failed to update the review setting' });
+    } finally {
+      setSavingReview(false);
     }
   };
 
@@ -317,6 +337,30 @@ export function FeatureSettings({ embedded }: { embedded?: boolean }) {
             onClick={handleToggleUserGroupCreation}
             disabled={savingGroups}
           />
+        </div>
+      </div>
+
+      {/* Review of transcripts by the LLM */}
+      <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-6">
+        <div className="flex items-center gap-2 mb-4">
+          <Sparkles className="w-5 h-5 text-gray-500" />
+          <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Review with AI</h3>
+        </div>
+        <div className="flex items-center justify-between gap-6">
+          <div>
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+              Allow users to have transcripts reviewed by the language model
+            </label>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+              For transcription models that cannot be given a vocabulary. The language model reads a
+              transcript and says where a vocabulary term was misheard; the server then puts the term
+              back, and nothing else: the model never rewrites the text. Other words that look misheard
+              are only suggested. Users ask for it per transcription (it is off by default in the
+              transcription dialog) or from a transcript, and can undo every correction. Each review
+              costs language model time.
+            </p>
+          </div>
+          <Toggle enabled={reviewEnabled} onClick={handleToggleReview} disabled={savingReview} />
         </div>
       </div>
 

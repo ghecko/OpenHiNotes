@@ -201,6 +201,10 @@ async def startup_event():
     from app.services.summary_queue import summary_queue
     await summary_queue.start()
 
+    # Start the transcript review worker (vocabulary put back by the LLM)
+    from app.services.transcript_review import review_queue
+    await review_queue.start()
+
     logger.info("Application startup complete")
 
 
@@ -213,6 +217,9 @@ async def shutdown_event():
 
     from app.services.summary_queue import summary_queue
     await summary_queue.stop()
+
+    from app.services.transcript_review import review_queue
+    await review_queue.stop()
 
     await engine.dispose()
     logger.info("Application shutdown complete")

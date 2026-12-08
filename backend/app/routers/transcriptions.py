@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -40,6 +41,8 @@ from app.schemas.transcription import (
     SpeakerEnrollRequest,
     SpeakerEnrollResponse,
     VoiceSourcesResponse,
+    ReviewCorrectionUpdate,
+    ReviewSuggestionUpdate,
 )
 from app.schemas.search import (
     BatchIdsRequest,
@@ -65,10 +68,11 @@ from app.services.api_keys import SCOPE_TRANSCRIBE
 from app.services.transcription import TranscriptionService
 from app.services.summary_queue import summary_queue
 from app.services.permissions import PermissionService
-from app.services import dictation, glossary
+from app.services import dictation, glossary, transcript_review
 from app.services.llm import LLMError
 from app.services.audio_concat import concat_audio_files, AudioConcatError
-from app.services.word_realign import realign_words, segment_confidence, synthesize_words
+from app.services.word_realign import synthesize_words
+from app.services.transcript_text import segment_with_text as _segment_with_text, full_text as _rebuild_full_text
 
 logger = logging.getLogger(__name__)
 
@@ -507,6 +511,7 @@ async def queue_transcription(
     keep_audio: bool = Form(False),
     auto_summarize: bool = Form(False),
     template_id: uuid.UUID = Form(None),
+    review: bool = Form(False),
     recording_type: str = Form(None),
     num_speakers: Optional[int] = Form(None, ge=1, le=50),
     source_kind: Optional[str] = Form(None, max_length=16),
@@ -519,6 +524,8 @@ async def queue_transcription(
     Returns immediately with the transcription ID and queue position.
     Optional recording_type overrides auto-detection (for web uploads).
     Optional num_speakers is forwarded to the diarizer as an exact count.
+    Optional review has the LLM put the vocabulary back in the transcript
+    once it is there (ignored unless an admin allows reviews).
     Optional source_device_serial / source_device_model name the HiDock the
     file was pulled from; otherwise source_kind says whether the audio was
     uploaded ("upload") or recorded in the browser ("recording")."""
@@ -571,6 +578,7 @@ async def queue_transcription(
         audio_available=True,
         auto_summarize=auto_summarize,
         auto_summarize_template_id=template_id,
+        review_requested=review,
         source_kind=source_kind,
         source_device_serial=source_device_serial,
         source_device_model=source_device_model if source_device_serial else None,
@@ -1476,29 +1484,6 @@ async def split_segment(
     return transcription
 
 
-def _segment_with_text(seg: dict, text: str) -> dict:
-    """Copy of ``seg`` with a new text, per-word timestamps carried over.
-
-    Unchanged words keep their timing, replaced words inherit it, so an edit
-    (or its undo) does not drop the word alignment.
-    """
-    updated = {**seg, "text": text}
-    if text.strip() != (seg.get("text") or "").strip() and seg.get("words"):
-        words = realign_words(seg["words"], text, seg.get("start"), seg.get("end"))
-        if words:
-            updated["words"] = words
-            updated["confidence"] = segment_confidence(words, seg.get("confidence"))
-        else:
-            updated.pop("words", None)
-    return updated
-
-
-def _rebuild_full_text(segments: list) -> str:
-    return " ".join(
-        seg.get("text", "").strip() for seg in segments if seg.get("text", "").strip()
-    )
-
-
 async def _writable_transcription(
     db: AsyncSession, transcription_id: uuid.UUID, current_user: User
 ) -> Transcription:
@@ -1630,6 +1615,109 @@ async def find_and_replace(
     await db.commit()
     await db.refresh(transcription)
     return transcription
+
+
+# ── Review by the LLM (services/transcript_review.py) ────────────────────────
+
+
+def _review_record(transcription: Transcription) -> dict:
+    """A copy of the review of ``transcription`` that can be changed, once it has ended."""
+    if transcription.review_status in (transcript_review.PENDING, transcript_review.RUNNING):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The review is still running")
+    if not transcription.review:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This transcription was not reviewed")
+    return copy.deepcopy(transcription.review)
+
+
+async def _keep_review(db: AsyncSession, transcription: Transcription, record: dict, segments: list) -> Transcription:
+    transcription.review = record
+    transcription.segments = segments
+    transcription.text = _rebuild_full_text(segments)
+    await db.commit()
+    await db.refresh(transcription)
+    return transcription
+
+
+@router.post("/{transcription_id}/review", response_model=TranscriptionResponse, status_code=status.HTTP_202_ACCEPTED)
+async def review_transcription(
+    transcription_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Have the LLM review the transcript with the vocabulary, in the background.
+
+    Words meant to be a vocabulary term are replaced; other words that look
+    misheard are listed as suggestions. Poll the transcription for
+    ``review_status`` and ``review``. Starting again forgets the previous
+    review (its corrections stay in the text and can no longer be undone).
+    """
+    transcription = await _writable_transcription(db, transcription_id, current_user)
+    if not await transcript_review.is_enabled(db):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Transcript review is not enabled on this server")
+    if transcription.status != TranscriptionStatus.completed or not transcription.segments:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="There is no transcript to review yet")
+    if transcription.review_status in (transcript_review.PENDING, transcript_review.RUNNING):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A review of this transcription is already running")
+
+    transcript_review.request(transcription)
+    await db.commit()
+    await db.refresh(transcription)
+    transcript_review.review_queue.wake()
+    return transcription
+
+
+@router.post("/{transcription_id}/review/undo", response_model=TranscriptionResponse)
+async def undo_review(
+    transcription_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Take back everything the review changed. Passages edited since are left as they are."""
+    transcription = await _writable_transcription(db, transcription_id, current_user)
+    record = _review_record(transcription)
+    segments, edited = transcript_review.undo_all(record, list(transcription.segments or []))
+    record["left_edited"] = edited
+    return await _keep_review(db, transcription, record, segments)
+
+
+@router.patch("/{transcription_id}/review/corrections/{correction_id}", response_model=TranscriptionResponse)
+async def update_review_correction(
+    transcription_id: uuid.UUID,
+    correction_id: int,
+    payload: ReviewCorrectionUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Take one correction of the review back everywhere it was made, or make it again."""
+    transcription = await _writable_transcription(db, transcription_id, current_user)
+    record = _review_record(transcription)
+    try:
+        segments = transcript_review.set_correction(
+            record, list(transcription.segments or []), correction_id, payload.undone
+        )
+    except transcript_review.ReviewError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error))
+    return await _keep_review(db, transcription, record, segments)
+
+
+@router.patch("/{transcription_id}/review/suggestions/{suggestion_id}", response_model=TranscriptionResponse)
+async def update_review_suggestion(
+    transcription_id: uuid.UUID,
+    suggestion_id: int,
+    payload: ReviewSuggestionUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Apply a suggestion of the review where it was made, dismiss it, or reopen it."""
+    transcription = await _writable_transcription(db, transcription_id, current_user)
+    record = _review_record(transcription)
+    try:
+        segments = transcript_review.set_suggestion(
+            record, list(transcription.segments or []), suggestion_id, payload.state
+        )
+    except transcript_review.ReviewError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error))
+    return await _keep_review(db, transcription, record, segments)
 
 
 @router.delete("/{transcription_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -1915,6 +2003,7 @@ async def queue_combined_transcription(
     keep_audio: bool = Form(False),
     auto_summarize: bool = Form(False),
     template_id: uuid.UUID = Form(None),
+    review: bool = Form(False),
     recording_type: str = Form(None),
     num_speakers: Optional[int] = Form(None, ge=1, le=50),
     current_user: User = Depends(get_current_user),
@@ -2026,6 +2115,7 @@ async def queue_combined_transcription(
         audio_available=True,
         auto_summarize=auto_summarize,
         auto_summarize_template_id=template_id,
+        review_requested=review,
         combined_sources=part_names or None,
     )
     db.add(transcription)

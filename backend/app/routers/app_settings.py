@@ -28,6 +28,10 @@ CONFIGURABLE_KEYS = {
         "description": "Let users create API keys for apps outside the browser (desktop dictation). Keys only work on the routes that accept them; turning this off refuses every existing key",
         "default_from_env": "",
     },
+    "transcript_review_enabled": {
+        "description": "Let users have the LLM review a transcript with their vocabulary: misheard terms are put back (and can be undone), other words that look misheard are suggested. Costs LLM time for each transcript reviewed",
+        "default_from_env": "",
+    },
     "voxhub_api_url": {
         "description": "VoxHub API base URL (e.g. http://server:8000)",
         "default_from_env": "voxhub_api_url",
@@ -219,6 +223,7 @@ FEATURE_FLAG_KEYS = {
     "voice_fingerprinting_enabled",
     "speaker_embedding_retention_enabled",
     "api_keys_enabled",
+    "transcript_review_enabled",
 }
 
 
