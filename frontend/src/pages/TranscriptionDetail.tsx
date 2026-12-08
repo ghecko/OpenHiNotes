@@ -13,7 +13,7 @@ import { collectionsApi } from '@/api/collections';
 import { settingsApi } from '@/api/settings';
 import { useAppStore } from '@/store/useAppStore';
 import { useDeviceConnection } from '@/hooks/useDeviceConnection';
-import { findOnConnectedDevices, holderOf, RecordingHolder, useAudioLocator } from '@/hooks/useDeviceFiles';
+import { findOnConnectedDevices, holderOf, useAudioLocator, useRecordingHolder } from '@/hooks/useDeviceFiles';
 import { deviceManager, deviceService } from '@/services/deviceService';
 import {
   Transcription, Summary, SummaryTemplate, Collection, VoiceSources,
@@ -271,12 +271,23 @@ export function TranscriptionDetail() {
   const [playbackTime, setPlaybackTime] = useState(0);
   const [audioDuration, setAudioDuration] = useState(0);
   const [volume, setVolume] = useState(1);
-  // Sequential resolution for the device-side audio path. See the
-  // useEffect below for the state machine.
-  type DeviceLookupState = 'idle' | 'checking' | 'found' | 'not_found';
-  const [deviceLookupState, setDeviceLookupState] = useState<DeviceLookupState>('idle');
-  // The connected HiDock that holds the source recording: the one shown or another one
-  const [audioHolder, setAudioHolder] = useState<RecordingHolder | null>(null);
+  // Where the audio of this transcription is reachable from:
+  //   1. the server keeps it (audio_available + keep_audio): no device is
+  //      asked, the auto-load effect below fetches it;
+  //   2. a combined transcription: the merged file only ever lived on the
+  //      server, so no device has a counterpart (asking would always answer
+  //      'not_found' and look like an orphan);
+  //   3. otherwise the connected HiDocks, all of them and not only the one
+  //      shown. The answer follows what happens while the page is open: a
+  //      device plugged in or out, another one shown, a list read.
+  const deviceFileName =
+    transcription?.original_filename
+    && !(transcription.audio_available && transcription.keep_audio)
+    && !(transcription.combined_sources && transcription.combined_sources.length > 0)
+    && device?.connected
+      ? transcription.original_filename
+      : null;
+  const { holder: audioHolder, state: deviceLookupState, unreadable: unreadDevices } = useRecordingHolder(deviceFileName);
   // "Save audio on server" (re-attach audio after a keep_audio=off transcription)
   const [keepAudioEnabled, setKeepAudioEnabled] = useState(true);
   const [isSavingAudio, setIsSavingAudio] = useState(false);
@@ -624,8 +635,14 @@ export function TranscriptionDetail() {
       : sourceLocation?.kind === 'recording'
         ? 'This audio was recorded in the browser and was not kept on the server'
         : null;
+  // A connected HiDock that does not give its file list: the recording may be on it
+  const unreadLabels = useAppStore.getState().devices
+    .filter((d) => unreadDevices.includes(d.id))
+    .map((d) => d.name);
   const sourceNotFoundMessage = noDeviceCopyMessage ??
-    (sourceLocation?.kind === 'other_device'
+    (unreadLabels.length > 0
+      ? `The file list of ${unreadLabels.join(' and ')} could not be read: the recording may be on it`
+      : sourceLocation?.kind === 'other_device'
       ? `Source recording is on ${sourceLocation.device}. Connect that device to load the audio`
       : sourceLocation?.kind === 'orphan' && sourceLocation.device
         ? `Source recording is no longer on ${sourceLocation.device}`
@@ -652,75 +669,6 @@ export function TranscriptionDetail() {
     const cached = (holder || deviceService).getCachedBlob(transcription.original_filename);
     if (cached) setAudioBlob(cached);
   }, [transcription?.original_filename, audioHolder]);
-
-  // Resolve where the audio for this transcription is reachable from.
-  // Priority order:
-  //   1. Server-side audio (audio_available + keep_audio): no device probe
-  //      needed, the auto-load effect below will fetch it.
-  //   2. Device disconnected: nothing to probe; UI shows the connect prompt.
-  //   3. Device connected and the recording is already in the store: mark
-  //      as 'found' immediately.
-  //   4. Device connected and the store is empty (typically right after a
-  //      hard refresh, since `recordings` is not persisted): fetch the file
-  //      list and resolve to 'found' or 'not_found' from the response.
-  //
-  // We deliberately read `recordings` via getState() instead of including
-  // it in the dep array: the empty-store path writes to it, which would
-  // otherwise re-trigger the effect.
-  useEffect(() => {
-    if (!transcription?.original_filename) {
-      setDeviceLookupState('idle');
-      return;
-    }
-    if (transcription.audio_available && transcription.keep_audio) {
-      setDeviceLookupState('idle');
-      return;
-    }
-    // Combined transcriptions have no counterpart on the device — the
-    // merged file only ever lived on the server. Don't probe the device
-    // (it would always resolve to 'not_found' and look like an orphan).
-    if (transcription.combined_sources && transcription.combined_sources.length > 0) {
-      setDeviceLookupState('idle');
-      return;
-    }
-    if (!device?.connected) {
-      setDeviceLookupState('idle');
-      return;
-    }
-    // Every connected HiDock is looked at, not only the one shown. The lists
-    // already read answer at once; the others are read from their device.
-    const name = transcription.original_filename;
-    const known = holderOf(name);
-    if (known) {
-      setAudioHolder(known);
-      setDeviceLookupState('found');
-      return;
-    }
-
-    let cancelled = false;
-    setDeviceLookupState('checking');
-    findOnConnectedDevices(name)
-      .then((hit) => {
-        if (cancelled) return;
-        setAudioHolder(hit);
-        setDeviceLookupState(hit ? 'found' : 'not_found');
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        console.warn('[OpenHiNotes] Failed to look for the recording on the devices:', err);
-        setDeviceLookupState('not_found');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    transcription?.original_filename,
-    transcription?.audio_available,
-    transcription?.keep_audio,
-    transcription?.combined_sources,
-    device?.connected,
-    connectedIds,
-  ]);
 
   // Create / revoke object URL from blob
   useEffect(() => {
