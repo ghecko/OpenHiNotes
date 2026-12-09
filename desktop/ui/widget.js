@@ -1,4 +1,7 @@
-// The small always-on-top window: one button, one line of state.
+// The small always-on-top window: the dictation button with its two lines of
+// state, and the button that records a meeting. While a meeting is recorded
+// and no dictation has anything to show, the two lines are the meeting's: its
+// time and the level of each side.
 // It never takes the keyboard focus, so everything here is mouse only.
 
 const { invoke } = window.__TAURI__.core;
@@ -12,6 +15,14 @@ const detail = document.getElementById('detail');
 const meterFill = document.getElementById('meter-fill');
 const undo = document.getElementById('undo');
 const fix = document.getElementById('fix');
+const meet = document.getElementById('meet');
+/** The two sides of a meeting, in the order the app counts them: the others, you. */
+const sides = ['source-others', 'source-me'].map((id) => {
+  const element = document.getElementById(id);
+  return { element, bar: element.querySelector('.bar span'), shown: 0 };
+});
+/** What the output is set to when every output is recorded at once. */
+const EVERY_OUTPUT = '*';
 
 /** How long "Typed" or "Too short" stays before the window says "Ready" again. */
 const RESULT_MS = 6000;
@@ -32,15 +43,33 @@ let resultTimer = null;
  *  saved, the erase option running out) must not bring it back. */
 let resultOver = false;
 let shownLevel = 0;
+/** The meeting recorder, as the app last described it */
+let meeting = null;
+/** No dictation has anything on show: the two lines are free for the meeting */
+let resting = false;
+/** What the recorder last said ("Sent to OpenHiNotes…", why it was not), until it has been read */
+let meetingNote = null;
+let meetingSaid = '';
+let meetingTimer = null;
+let lastMeetClick = 0;
 
 function clock(seconds) {
   const whole = Math.floor(seconds);
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+  const pad = (n) => String(n).padStart(2, '0');
+  const minutes = Math.floor(whole / 60);
+  // A dictation never lasts an hour, a meeting does
+  return minutes >= 60 ? `${Math.floor(minutes / 60)}:${pad(minutes % 60)}:${pad(whole % 60)}` : `${minutes}:${pad(whole % 60)}`;
 }
 
+// The state of a meeting comes several times a second: only what changed is
+// written, so that a tooltip on show is not closed under the mouse.
 function setLine(element, text, tooltip) {
-  element.textContent = text || '';
-  element.title = tooltip || '';
+  if (element.textContent !== (text || '')) element.textContent = text || '';
+  if (element.title !== (tooltip || '')) element.title = tooltip || '';
+}
+
+function setMark(name, value) {
+  if (body.dataset[name] !== value) body.dataset[name] = value;
 }
 
 const RETRY_HINT = 'Kept: click to send it again';
@@ -49,23 +78,143 @@ const enterMark = () => (status.enter ? ' + Enter' : '');
 
 /** Idle with nothing to report: the state the window rests in. */
 function renderReady() {
-  body.dataset.view = 'ready';
+  setMark('view', 'ready');
   setLine(title, 'Ready');
-  // A recording whose text never came back is not forgotten
-  setLine(detail, status.can_retry ? RETRY_HINT : status.hotkey || 'Click the microphone');
+  const unsent = meeting ? meeting.waiting.filter((entry) => entry.error).length : 0;
+  setMark('unsent', String(unsent > 0 && !status.can_retry));
+  if (status.can_retry) {
+    // A recording whose text never came back is not forgotten
+    setLine(detail, RETRY_HINT);
+  } else if (unsent) {
+    // Nor is a meeting that is still on this computer
+    setLine(detail, unsent === 1 ? 'A meeting was not sent: click' : `${unsent} meetings were not sent: click`);
+  } else {
+    setLine(detail, status.hotkey || 'Click the microphone');
+  }
 }
 
-/** Back to "Ready" once a result or a note has been shown long enough. */
+/** What one side of the meeting is doing: a mark for its name, and a tooltip. */
+function sideState(view, index) {
+  if (index === 0) {
+    if (!meeting.can_record_output) return ['off', 'What the computer plays is not recorded: that needs Windows for now'];
+    if (view.preferred === EVERY_OUTPUT) {
+      if (view.open === 0 && view.switching) return ['', 'The others: opening the outputs…'];
+      if (view.open === 0) return ['warning', view.note || 'What the computer plays is not recorded: no output could be opened'];
+      return ['', view.device ? `The others: sound is coming from ${view.device}` : 'The others: nothing is playing right now'];
+    }
+    if (!view.device && view.switching) return ['', 'The others: opening the output…'];
+    if (!view.device) return ['warning', view.note || 'What the computer plays is not recorded'];
+    return ['', view.heard ? `The others: ${view.device}` : `The others: ${view.device}, nothing is playing right now`];
+  }
+  if (!view.device && view.switching) return ['', 'You: opening the microphone…'];
+  if (!view.device) return ['warning', view.note || 'The microphone is not recorded'];
+  if (!view.heard) return ['warning', `No sound is coming from ${view.device}`];
+  return ['', `You: ${view.device}`];
+}
+
+/** A meeting is being recorded: its time, and one level per side. */
+function renderMeeting() {
+  setMark('view', 'meeting');
+  setMark('about', 'meeting');
+  setLine(title, `Meeting ${clock(meeting.seconds)}`, 'Click to see the devices');
+  setLine(detail, '');
+  meeting.sources.forEach((view, index) => {
+    const side = sides[index];
+    // Rise at once, fall slowly, like the level of a dictation
+    side.shown = Math.max(view.level, side.shown * 0.75);
+    side.bar.style.width = `${Math.round(Math.min(1, Math.sqrt(side.shown) * 1.15) * 100)}%`;
+    const [kind, tooltip] = sideState(view, index);
+    if (side.element.dataset.kind !== kind) side.element.dataset.kind = kind;
+    if (side.element.title !== tooltip) side.element.title = tooltip;
+  });
+}
+
+/** No dictation has anything to show: the meeting recorder has the two lines, or the window says "Ready". */
+function renderRest() {
+  resting = true;
+  setMark('about', '');
+  if (meeting?.recording) {
+    renderMeeting();
+    return;
+  }
+  for (const side of sides) side.shown = 0;
+  if (!status.configured) {
+    setMark('view', 'error');
+    setLine(title, 'Add your server and API key', 'Click to open the Server tab');
+    setLine(detail, '');
+    return;
+  }
+  if (meeting?.sending) {
+    const entry = meeting.waiting.find((waiting) => waiting.file === meeting.sending);
+    setMark('view', 'note');
+    setMark('about', 'meeting');
+    setLine(title, 'Sending the meeting…');
+    setLine(detail, entry ? `${entry.megabytes.toFixed(1)} MB to OpenHiNotes` : '');
+    return;
+  }
+  if (meetingNote?.isError) {
+    // Stays until it is clicked: a meeting that was not sent needs to be known
+    setMark('view', 'error');
+    setMark('about', 'meeting');
+    setLine(title, meetingNote.text, `${meetingNote.text}. Click to open the Meeting tab.`);
+    setLine(detail, '');
+    return;
+  }
+  if (meetingNote) {
+    // "Sent to OpenHiNotes: it is being transcribed" takes both lines
+    const [head, ...rest] = meetingNote.text.split(': ');
+    setMark('view', 'note');
+    setMark('about', 'meeting');
+    setLine(title, head, meetingNote.text);
+    setLine(detail, rest.join(': '), meetingNote.text);
+    return;
+  }
+  renderReady();
+}
+
+/** Back to rest once a result or a note has been shown long enough. */
 function restAfter(milliseconds) {
   resultTimer = setTimeout(() => {
     resultOver = true;
-    renderReady();
+    renderRest();
   }, milliseconds);
+}
+
+/** The button that records a meeting: red with a square while one is recorded. */
+function renderMeet() {
+  const recording = Boolean(meeting?.recording);
+  setMark('meeting', recording ? 'recording' : 'idle');
+  const keys = meeting?.hotkey && meeting.hotkey_active ? ` (${meeting.hotkey})` : '';
+  const label = recording ? `Stop the meeting recording and send it${keys}` : `Record a meeting${keys}`;
+  if (meet.title !== label) {
+    meet.title = label;
+    meet.setAttribute('aria-label', label);
+  }
+}
+
+function onMeeting(next) {
+  meeting = next;
+  renderMeet();
+  const said = meeting.message || '';
+  if (said !== meetingSaid) {
+    meetingSaid = said;
+    clearTimeout(meetingTimer);
+    meetingNote = said ? { text: said, isError: meeting.is_error } : null;
+    if (meetingNote && !meetingNote.isError) {
+      meetingTimer = setTimeout(() => {
+        meetingNote = null;
+        if (resting) renderRest();
+      }, RESULT_MS);
+    }
+  }
+  if (status && resting) renderRest();
 }
 
 function render(previous) {
   if (!status) return;
   clearTimeout(resultTimer);
+  resting = false;
+  setMark('about', '');
   body.dataset.phase = status.phase;
   mic.title = MIC_LABEL[status.phase];
   mic.setAttribute('aria-label', MIC_LABEL[status.phase]);
@@ -103,20 +252,20 @@ function render(previous) {
   body.dataset.retry = status.can_retry ? 'true' : 'false';
 
   if (!status.configured) {
-    body.dataset.view = 'error';
-    setLine(title, 'Add your server and API key', 'Click the gear to open Settings');
-    setLine(detail, '');
+    renderRest();
     return;
   }
-  if (status.message && status.is_error) {
-    // Errors stay until the next dictation: they need to be read
+  if (status.message && status.is_error && !resultOver) {
+    // Errors stay until the next dictation: they need to be read. A meeting
+    // that is being recorded gets its two lines back after a while.
     body.dataset.view = 'error';
     setLine(title, status.message, status.message);
     setLine(detail, status.can_retry ? RETRY_HINT : '');
+    if (meeting?.recording) restAfter(RESULT_MS * 2);
     return;
   }
   if (resultOver) {
-    renderReady();
+    renderRest();
     return;
   }
   if (status.delivery) {
@@ -140,7 +289,7 @@ function render(previous) {
     restAfter(RESULT_MS);
     return;
   }
-  renderReady();
+  renderRest();
 }
 
 function onLevel({ live, level, seconds, max_seconds: maxSeconds }) {
@@ -156,9 +305,16 @@ function onLevel({ live, level, seconds, max_seconds: maxSeconds }) {
 }
 
 mic.addEventListener('click', () => invoke('toggle_dictation'));
+meet.addEventListener('click', () => {
+  // A double click would start a recording and stop it at once
+  if (Date.now() - lastMeetClick < 1000) return;
+  lastMeetClick = Date.now();
+  invoke('meeting_toggle');
+});
 undo.addEventListener('click', () => invoke('erase_last_text'));
 fix.addEventListener('click', () => invoke('correct_last_text'));
-document.getElementById('settings').addEventListener('click', () => invoke('open_settings'));
+// The window opens on the tab it was left on
+document.getElementById('settings').addEventListener('click', () => invoke('open_settings', { tab: null }));
 document.getElementById('hide').addEventListener('click', () => invoke('hide_widget'));
 
 // Dragging: the window has no title bar, so the text area is the handle. The
@@ -214,10 +370,20 @@ grip.addEventListener('pointercancel', endDrag);
 function onGripClick() {
   if (!status || status.phase !== 'idle') return;
   const view = body.dataset.view;
-  if (status.can_retry && view !== 'result') {
+  if (body.dataset.about === 'meeting') {
+    // The recording in progress, or what became of the last one: the
+    // Meeting tab has the devices and the recordings that were not sent
+    if (meetingNote?.isError) meetingNote = null;
+    invoke('open_settings', { tab: 'meeting' });
+    if (resting) renderRest();
+  } else if (status.can_retry && view !== 'result') {
     invoke('retry_dictation');
   } else if (view === 'error') {
-    invoke('open_settings');
+    // Where the thing to fix is: the server and its key, or the shortcuts
+    const shortcut = /taken by another app/.test(status.message || '');
+    invoke('open_settings', { tab: !status.configured ? 'server' : shortcut ? 'dictation' : null });
+  } else if (view === 'ready' && body.dataset.unsent === 'true') {
+    invoke('open_settings', { tab: 'meeting' });
   } else if (view === 'result' && status.last_text) {
     invoke('copy_last_text').then(() => {
       setLine(title, 'Copied');
@@ -236,8 +402,10 @@ listen('status', (event) => {
   render(previous);
 });
 listen('level', (event) => onLevel(event.payload));
+listen('meeting', (event) => onMeeting(event.payload));
 
 invoke('get_status').then((current) => {
   status = current;
   render();
 });
+invoke('meeting_status').then(onMeeting);

@@ -4,16 +4,18 @@
 //!
 //!     cargo test --test meeting_devices -- --ignored --nocapture
 //!
-//! Play something (a video, a call) and speak while it runs. Set
-//! OPENHINOTES_TEST_OUTPUT and OPENHINOTES_TEST_MIC to part of a device name
-//! to pick one; otherwise the system defaults are used. The file is left in
-//! the temporary folder, its path is printed.
+//! Play something (a video, a call) and speak while it runs. Every output is
+//! listened to, and the default microphone, as the app does out of the box.
+//! Set OPENHINOTES_TEST_OUTPUT and OPENHINOTES_TEST_MIC to part of a device
+//! name to pick one (an empty OPENHINOTES_TEST_OUTPUT: the default output of
+//! the system). The file is left in the temporary folder, its path is
+//! printed.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use openhinotes_dictation::meeting::capture::{can_record_output, list, SystemDevices};
-use openhinotes_dictation::meeting::session::{Session, ME, OTHERS};
+use openhinotes_dictation::meeting::session::{Session, EVERY_OUTPUT, ME, OTHERS};
 
 #[test]
 #[ignore = "needs audio devices"]
@@ -33,8 +35,13 @@ fn ten_seconds_of_what_plays_and_of_the_microphone() {
     }
 
     let mut preferred: [String; 2] = Default::default();
-    preferred[OTHERS] = std::env::var("OPENHINOTES_TEST_OUTPUT").unwrap_or_default();
+    preferred[OTHERS] =
+        std::env::var("OPENHINOTES_TEST_OUTPUT").unwrap_or_else(|_| EVERY_OUTPUT.to_string());
     preferred[ME] = std::env::var("OPENHINOTES_TEST_MIC").unwrap_or_default();
+    let every_output = preferred[OTHERS] == EVERY_OUTPUT;
+    if every_output {
+        println!("listening to every output: the ones that play are named each second");
+    }
     let path = std::env::temp_dir().join("openhinotes-meeting-test.flac");
     let session = Session::start(Arc::new(SystemDevices), preferred, Some(path.clone()))
         .expect("could not start the recording");
@@ -54,9 +61,15 @@ fn ten_seconds_of_what_plays_and_of_the_microphone() {
             second = began.elapsed().as_secs();
             let line = |source: usize| {
                 let s = &view.sources[source];
+                let device = match &s.device {
+                    Some(device) => device.clone(),
+                    None if source == OTHERS && every_output => {
+                        format!("(nothing playing, {} open)", s.open)
+                    }
+                    None => "(no device)".into(),
+                };
                 format!(
-                    "{} level {:.3}{}{}",
-                    s.device.as_deref().unwrap_or("(no device)"),
+                    "{device} level {:.3}{}{}",
                     s.level,
                     if s.heard { "" } else { " (nothing arriving)" },
                     s.note

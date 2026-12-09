@@ -35,7 +35,7 @@ pub fn retry_dictation(app: AppHandle) {
     controller::retry(&app);
 }
 
-/// The Settings window is about to record a new shortcut.
+/// A field of the window is about to record a new shortcut.
 #[tauri::command]
 pub fn pause_hotkey(app: AppHandle) {
     hotkey::pause(&app);
@@ -45,6 +45,8 @@ pub fn pause_hotkey(app: AppHandle) {
 pub fn resume_hotkey(app: AppHandle) {
     let _ = hotkey::resume(&app);
     controller::publish(&app);
+    // The shortcut that records a meeting is among them
+    meeting::publish(&app);
 }
 
 /// Put the last dictation in the clipboard again.
@@ -66,9 +68,18 @@ pub fn correct_last_text(app: AppHandle) {
     controller::correct_last(&app);
 }
 
+/// Show the window. `tab`: "meeting", "dictation", "server" or "app";
+/// without one it shows the tab it was left on.
 #[tauri::command]
-pub fn open_settings(app: AppHandle) {
-    tray::open_settings(&app);
+pub fn open_settings(app: AppHandle, tab: Option<String>) {
+    tray::open_settings(&app, tab.as_deref());
+}
+
+/// The tab the window was asked to show, once: its page asks when it loads
+/// and when it is told that there is one.
+#[tauri::command]
+pub fn settings_tab() -> Option<String> {
+    tray::wanted_tab()
 }
 
 #[tauri::command]
@@ -122,7 +133,7 @@ pub struct SettingsView {
 
 fn settings_view(app: &AppHandle) -> SettingsView {
     let controller = app.state::<Controller>();
-    let [hotkey_active, second_hotkey_active, correct_hotkey_active, erase_hotkey_active] =
+    let [hotkey_active, second_hotkey_active, correct_hotkey_active, erase_hotkey_active, _] =
         controller.hotkeys_active();
     SettingsView {
         settings: controller.settings(),
@@ -157,11 +168,12 @@ pub fn save_settings(app: AppHandle, form: SettingsForm) -> Result<SettingsView,
 
     let mut settings = form.settings.cleaned();
     // The small window's position is not part of the form, nor is what the
-    // meeting window sets
+    // Meeting tab sets: there, a change applies at once
     settings.widget_position = previous.widget_position;
     settings.meeting_output = previous.meeting_output.clone();
     settings.meeting_microphone = previous.meeting_microphone.clone();
     settings.meeting_keep_audio = previous.meeting_keep_audio;
+    settings.meeting_hotkey = previous.meeting_hotkey.clone();
     if !settings.server_url.is_empty() {
         settings.server_url = api::normalize_base_url(&settings.server_url)?;
     }
@@ -197,6 +209,8 @@ pub fn save_settings(app: AppHandle, form: SettingsForm) -> Result<SettingsView,
     }
 
     controller::publish(&app);
+    // The Meeting tab shows whether a server and a key are set
+    meeting::publish(&app);
     Ok(settings_view(&app))
 }
 
@@ -274,19 +288,20 @@ pub async fn list_microphones() -> Result<Vec<InputDevice>, String> {
 }
 
 #[tauri::command]
-pub fn open_meeting(app: AppHandle) {
-    tray::open_meeting(&app);
-}
-
-#[tauri::command]
 pub fn meeting_status(app: AppHandle) -> MeetingStatus {
     meeting::status(&app)
 }
 
-/// The meeting window is there (levels are wanted) or is going away.
+/// The Meeting tab is on show (its levels are wanted) or no longer is.
 #[tauri::command]
-pub fn meeting_window(app: AppHandle, open: bool) {
-    meeting::window_open(&app, open);
+pub fn meeting_watch(app: AppHandle, watched: bool) {
+    meeting::watch(&app, watched);
+}
+
+/// The shortcut that starts and stops a recording, applied at once.
+#[tauri::command]
+pub fn meeting_set_hotkey(app: AppHandle, hotkey: String) -> Result<(), String> {
+    meeting::set_hotkey(&app, &hotkey)
 }
 
 #[tauri::command]

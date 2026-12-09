@@ -122,8 +122,8 @@ struct Inner {
     config_dir: PathBuf,
     settings: Settings,
     api_key: Option<String>,
-    /// The shortcuts of the settings (main, second, correct, erase) are
-    /// registered with the system
+    /// The shortcuts of the settings (main, second, correct, erase,
+    /// meeting) are registered with the system
     hotkeys_active: [bool; SHORTCUTS],
     /// What started the dictation in progress, or the last one
     trigger: Trigger,
@@ -337,8 +337,8 @@ impl Controller {
         inner.uncorrected = None;
     }
 
-    /// Whether the shortcuts (main, second, correct, erase) are registered
-    /// with the system.
+    /// Whether the shortcuts (main, second, correct, erase, meeting) are
+    /// registered with the system.
     pub fn hotkeys_active(&self) -> [bool; SHORTCUTS] {
         self.inner.lock().unwrap().hotkeys_active
     }
@@ -380,7 +380,7 @@ impl Controller {
     }
 
     /// Change the settings in place and save them: for what is set outside
-    /// the Settings form (the devices picked in the meeting window).
+    /// the form saved with Save (what the Meeting tab sets, at once).
     pub fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap();
         let mut settings = inner.settings.clone();

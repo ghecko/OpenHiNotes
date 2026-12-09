@@ -7,7 +7,7 @@ use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    include_image, AppHandle, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
+    include_image, AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
 
@@ -16,18 +16,19 @@ use crate::controller::{self, Controller, Phase, Status};
 use crate::{history, inject, meeting};
 
 pub const WIDGET: &str = "widget";
+/// The window with the tabs: Meeting, Dictation, Server, App
 pub const SETTINGS: &str = "settings";
-pub const MEETING: &str = "meeting";
 const TRAY: &str = "main";
 
 const ICON_IDLE: Image<'static> = include_image!("icons/tray-idle.png");
 const ICON_RECORDING: Image<'static> = include_image!("icons/tray-recording.png");
 const ICON_BUSY: Image<'static> = include_image!("icons/tray-busy.png");
 
-/// Set while the settings window is being created, so a second click during
-/// that time does not start a second one.
+/// Set while the window is being created, so a second click during that
+/// time does not start a second one.
 static SETTINGS_OPENING: AtomicBool = AtomicBool::new(false);
-static MEETING_OPENING: AtomicBool = AtomicBool::new(false);
+/// The tab the window was asked to show and has not shown yet.
+static WANTED_TAB: Mutex<Option<String>> = Mutex::new(None);
 
 /// Start of the menu ids of the last dictations: "recent-0" is the latest.
 const RECENT: &str = "recent-";
@@ -127,9 +128,9 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 controller::publish(app);
             }
             "widget" => toggle_widget(app),
-            "settings" => open_settings(app),
+            "settings" => open_settings(app, None),
             "meeting" => meeting::toggle(app),
-            "meeting-window" => open_meeting(app),
+            "meeting-window" => open_settings(app, Some("meeting")),
             "quit" => app.exit(0),
             id => {
                 let index = id.strip_prefix(RECENT).and_then(|n| n.parse().ok());
@@ -319,7 +320,7 @@ pub fn place_widget(app: &AppHandle) {
     let size = window
         .outer_size()
         .map(|s| (s.width as i32, s.height as i32))
-        .unwrap_or((320, 64));
+        .unwrap_or((360, 64));
     let monitors = window.available_monitors().unwrap_or_default();
 
     // A saved position only counts if that spot is still on a screen (the
@@ -333,8 +334,22 @@ pub fn place_widget(app: &AppHandle) {
                 && y + size.1 / 2 < p.y + s.height as i32
         })
     };
+    // ... and the window may be wider than when it was left against an edge
+    let inside = |(x, y): (i32, i32)| {
+        let screen = monitors.iter().find(|m| {
+            let (p, s) = (m.position(), m.size());
+            x + size.0 / 2 >= p.x && x + size.0 / 2 < p.x + s.width as i32
+        });
+        match screen {
+            Some(m) => {
+                let (p, s) = (m.position(), m.size());
+                (x.min(p.x + s.width as i32 - size.0).max(p.x), y)
+            }
+            None => (x, y),
+        }
+    };
     let position = match saved.filter(|&p| on_a_screen(p)) {
-        Some(p) => Some(p),
+        Some(p) => Some(inside(p)),
         None => window
             .primary_monitor()
             .ok()
@@ -354,17 +369,32 @@ pub fn place_widget(app: &AppHandle) {
     }
 }
 
-/// Shows the settings window, creating it on first use.
+/// The tab the window was asked to show, handed over once.
+pub fn wanted_tab() -> Option<String> {
+    WANTED_TAB.lock().unwrap().take()
+}
+
+/// Shows the window with the tabs, creating it on first use. `tab`: the one
+/// to show ("meeting", "dictation", "server", "app"); None leaves it on the
+/// tab it was left on.
 ///
 /// The window is built on its own thread. On Windows, building a webview on
 /// the main thread (the tray menu handler, a synchronous command) deadlocks
 /// the event loop: the window comes up blank and can no longer be closed.
-pub fn open_settings(app: &AppHandle) {
+pub fn open_settings(app: &AppHandle, tab: Option<&str>) {
+    if let Some(tab) = tab {
+        // Kept until the page asks for it: when it loads, or when it is told
+        // below that there is one
+        *WANTED_TAB.lock().unwrap() = Some(tab.to_string());
+    }
     // Being created: it shows up by itself, and is not ready to be handled
     if SETTINGS_OPENING.load(Ordering::SeqCst) {
         return;
     }
     if let Some(window) = app.get_webview_window(SETTINGS) {
+        if tab.is_some() {
+            let _ = app.emit("show-tab", ());
+        }
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -377,49 +407,16 @@ pub fn open_settings(app: &AppHandle) {
     std::thread::spawn(move || {
         let built =
             WebviewWindowBuilder::new(&app, SETTINGS, WebviewUrl::App("settings.html".into()))
-                .title("OpenHiNotes Dictation: settings")
-                .inner_size(460.0, 720.0)
-                .min_inner_size(420.0, 520.0)
+                .title("OpenHiNotes Dictation")
+                .inner_size(480.0, 720.0)
+                .min_inner_size(440.0, 480.0)
                 .resizable(true)
                 .maximizable(false)
                 .center()
                 .build();
         SETTINGS_OPENING.store(false, Ordering::SeqCst);
         if let Err(error) = built {
-            eprintln!("Could not open the settings window: {error}");
-        }
-    });
-}
-
-/// Shows the meeting window, creating it on first use (on its own thread,
-/// for the reason given above `open_settings`).
-pub fn open_meeting(app: &AppHandle) {
-    if MEETING_OPENING.load(Ordering::SeqCst) {
-        return;
-    }
-    if let Some(window) = app.get_webview_window(MEETING) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-        return;
-    }
-    if MEETING_OPENING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let built =
-            WebviewWindowBuilder::new(&app, MEETING, WebviewUrl::App("meeting.html".into()))
-                .title("OpenHiNotes: meeting recorder")
-                .inner_size(460.0, 660.0)
-                .min_inner_size(400.0, 420.0)
-                .resizable(true)
-                .maximizable(false)
-                .center()
-                .build();
-        MEETING_OPENING.store(false, Ordering::SeqCst);
-        if let Err(error) = built {
-            eprintln!("Could not open the meeting window: {error}");
+            eprintln!("Could not open the window: {error}");
         }
     });
 }

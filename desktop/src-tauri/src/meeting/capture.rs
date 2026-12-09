@@ -157,6 +157,10 @@ impl Devices for SystemDevices {
             .as_ref()
             .and_then(name_of)
     }
+
+    fn names(&self, source: usize) -> Vec<String> {
+        list(source).into_iter().map(|device| device.name).collect()
+    }
 }
 
 /// The life of one capture: open the device, say so, deliver until told to

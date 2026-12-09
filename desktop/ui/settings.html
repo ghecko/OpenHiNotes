@@ -3,181 +3,270 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>OpenHiNotes Dictation: settings</title>
+    <title>OpenHiNotes Dictation</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body class="settings">
+    <nav class="tabs" role="tablist" aria-label="Sections">
+      <button type="button" role="tab" id="tab-meeting" data-tab="meeting" aria-controls="panel-meeting" aria-selected="false" tabindex="-1">Meeting</button>
+      <button type="button" role="tab" id="tab-dictation" data-tab="dictation" aria-controls="panel-dictation" aria-selected="false" tabindex="-1">Dictation</button>
+      <button type="button" role="tab" id="tab-server" data-tab="server" aria-controls="panel-server" aria-selected="false" tabindex="-1">Server</button>
+      <button type="button" role="tab" id="tab-app" data-tab="app" aria-controls="panel-app" aria-selected="false" tabindex="-1">App</button>
+    </nav>
+
     <form id="form" autocomplete="off" novalidate>
-      <section>
-        <h2>Server</h2>
-        <label for="server-url">OpenHiNotes address</label>
-        <input id="server-url" type="url" placeholder="https://notes.example.com" spellcheck="false" />
+      <div class="panel meeting" id="panel-meeting" role="tabpanel" aria-labelledby="tab-meeting" hidden>
+        <section>
+          <div class="record-row">
+            <button type="button" id="record" class="primary">Start recording</button>
+            <span id="clock" aria-live="off">0:00</span>
+          </div>
+          <p class="result" id="meeting-message" role="status"></p>
+          <p class="hint" id="meeting-setup-hint" hidden>
+            No server address or API key yet: a recording stays on this computer until they are set, in the
+            <button type="button" class="link" data-show-tab="server">Server tab</button>.
+          </p>
+          <p class="hint" id="meeting-key-hint" data-kind="warning" hidden>
+            The saved API key may not add recordings to your account: a recording would stay on this computer. Create a
+            key with "May add recordings to my account" in OpenHiNotes (Settings, API keys) and put it in the
+            <button type="button" class="link" data-show-tab="server">Server tab</button>.
+          </p>
+          <p class="hint">
+            A recording also starts and stops from the small window (the round button next to the microphone), from
+            the tray menu, and with the shortcut at the bottom of this tab.
+          </p>
+        </section>
 
-        <label for="api-key">API key</label>
-        <input id="api-key" type="password" placeholder="ohn_…" spellcheck="false" />
-        <p class="hint" id="key-hint">
-          Create one in OpenHiNotes: Settings, API keys. It is kept in the Windows Credential Manager.
-        </p>
+        <section>
+          <h2>What is recorded</h2>
 
-        <div class="row">
-          <button type="button" id="test">Test connection</button>
-          <button type="button" id="forget" class="link" hidden>Forget the saved key</button>
-        </div>
-        <p class="result" id="test-result" role="status"></p>
-      </section>
+          <label for="meeting-output">The others: what this computer plays</label>
+          <select id="meeting-output"></select>
+          <div class="level" aria-hidden="true"><span id="meeting-output-level"></span></div>
+          <p class="hint" id="meeting-output-note"></p>
 
-      <section>
-        <h2>Dictation</h2>
-        <label for="microphone">Microphone</label>
-        <input id="microphone" type="text" list="microphones" placeholder="Windows default" spellcheck="false" />
-        <datalist id="microphones"></datalist>
-        <p class="hint">
-          Part of a name is enough: "HiDock" picks whichever HiDock is plugged in. If none matches, the Windows
-          default is used.
-        </p>
+          <label for="meeting-microphone">You: the microphone</label>
+          <select id="meeting-microphone"></select>
+          <div class="level" aria-hidden="true"><span id="meeting-microphone-level"></span></div>
+          <p class="hint" id="meeting-microphone-note"></p>
 
-        <label for="language">Language</label>
-        <select id="language">
-          <option value="">Detect automatically</option>
-          <option value="fr">French</option>
-          <option value="en">English</option>
-          <option value="de">German</option>
-          <option value="it">Italian</option>
-          <option value="es">Spanish</option>
-          <option value="pt">Portuguese</option>
-          <option value="nl">Dutch</option>
-        </select>
+          <p class="hint">
+            The levels are live while this tab is on show; nothing is recorded or sent before a recording is started.
+            A device can be changed during a recording. The meeting application does not see this app: the people you
+            talk to are not told that a recording is running, that is yours to say.
+          </p>
+        </section>
 
-        <label for="max-seconds">Stop a recording by itself after</label>
-        <select id="max-seconds">
-          <option value="60">1 minute</option>
-          <option value="120">2 minutes</option>
-          <option value="300">5 minutes</option>
-          <option value="600">10 minutes</option>
-        </select>
-      </section>
+        <section>
+          <h2>After the recording</h2>
+          <p class="hint first">
+            The recording is sent to your OpenHiNotes server and transcribed there, like one pulled from a HiDock.
+          </p>
+          <label class="choice"><input type="checkbox" id="keep-audio" /> Ask the server to keep the audio with the transcript</label>
 
-      <section>
-        <h2>Shortcut</h2>
-        <label for="hotkey">Start and stop from any application</label>
-        <div class="row">
-          <input id="hotkey" type="text" readonly placeholder="None: click here, then press the keys" />
-          <button type="button" id="hotkey-clear">None</button>
-        </div>
-        <p class="hint">
-          Click the field and press the combination. Esc keeps the current one. A combination that another
-          application already owns never reaches this field: if nothing appears, pick another one.
-        </p>
-        <p class="result" id="hotkey-warning" role="status"></p>
+          <div id="waiting-block" hidden>
+            <label id="waiting-title">Not on the server yet</label>
+            <ul id="waiting" aria-labelledby="waiting-title"></ul>
+            <div class="row">
+              <button type="button" id="send-again">Send again</button>
+            </div>
+          </div>
+        </section>
 
-        <fieldset>
-          <label class="choice"><input type="radio" name="hotkey-mode" value="toggle" /> Press to start, press again to stop</label>
-          <label class="choice"><input type="radio" name="hotkey-mode" value="hold" /> Record while the keys are held down</label>
-        </fieldset>
+        <section>
+          <h2>Shortcut</h2>
+          <label for="meeting-hotkey">Start and stop a recording from any application</label>
+          <div class="row">
+            <input id="meeting-hotkey" type="text" readonly placeholder="None: click here, then press the keys" />
+            <button type="button" id="meeting-hotkey-clear">None</button>
+          </div>
+          <p class="hint">
+            Click the field and press the combination: it works at once. When a recording starts, the small window
+            comes up with the time and the two levels.
+          </p>
+          <p class="result" id="meeting-hotkey-warning" role="status"></p>
+        </section>
+      </div>
 
-        <label for="second-hotkey">Second shortcut (optional)</label>
-        <div class="row">
-          <input id="second-hotkey" type="text" readonly placeholder="None: click here, then press the keys" />
-          <button type="button" id="second-hotkey-clear">None</button>
-        </div>
-        <p class="hint">
-          The same dictation with another language or another ending: English next to French, or a message that
-          leaves as soon as it is typed.
-        </p>
-        <p class="result" id="second-hotkey-warning" role="status"></p>
+      <div class="panel" id="panel-dictation" role="tabpanel" aria-labelledby="tab-dictation" hidden>
+        <section>
+          <h2>Dictation</h2>
+          <label for="microphone">Microphone</label>
+          <input id="microphone" type="text" list="microphones" placeholder="Windows default" spellcheck="false" />
+          <datalist id="microphones"></datalist>
+          <p class="hint">
+            Part of a name is enough: "HiDock" picks whichever HiDock is plugged in. If none matches, the Windows
+            default is used.
+          </p>
 
-        <label for="second-language">Language with the second shortcut</label>
-        <select id="second-language">
-          <option value="same">Same as the first shortcut</option>
-        </select>
+          <label for="language">Language</label>
+          <select id="language">
+            <option value="">Detect automatically</option>
+            <option value="fr">French</option>
+            <option value="en">English</option>
+            <option value="de">German</option>
+            <option value="it">Italian</option>
+            <option value="es">Spanish</option>
+            <option value="pt">Portuguese</option>
+            <option value="nl">Dutch</option>
+          </select>
 
-        <label class="choice"><input type="checkbox" id="second-send" /> Press Enter after the text</label>
-        <p class="hint">
-          Sends the message in a chat, runs the line in a terminal. The text leaves as it was heard, without a
-          chance to read it first. Never with the first shortcut, the tray icon or the button.
-        </p>
+          <label for="max-seconds">Stop a recording by itself after</label>
+          <select id="max-seconds">
+            <option value="60">1 minute</option>
+            <option value="120">2 minutes</option>
+            <option value="300">5 minutes</option>
+            <option value="600">10 minutes</option>
+          </select>
+        </section>
 
-        <label for="erase-hotkey">Shortcut that erases the last dictation (optional)</label>
-        <div class="row">
-          <input id="erase-hotkey" type="text" readonly placeholder="None: click here, then press the keys" />
-          <button type="button" id="erase-hotkey-clear">None</button>
-        </div>
-        <p class="hint">
-          Presses Backspace once per character of the text, in the window it was typed into: the same as the
-          arrow of the small window. Once, within two minutes, and not after a dictation that pressed Enter.
-          It acts when you let go of the keys.
-        </p>
-        <p class="result" id="erase-hotkey-warning" role="status"></p>
-      </section>
+        <section>
+          <h2>Shortcut</h2>
+          <label for="hotkey">Start and stop from any application</label>
+          <div class="row">
+            <input id="hotkey" type="text" readonly placeholder="None: click here, then press the keys" />
+            <button type="button" id="hotkey-clear">None</button>
+          </div>
+          <p class="hint">
+            Click the field and press the combination. Esc keeps the current one. A combination that another
+            application already owns never reaches this field: if nothing appears, pick another one.
+          </p>
+          <p class="result" id="hotkey-warning" role="status"></p>
 
-      <section>
-        <h2>Vocabulary</h2>
-        <label for="correction">Put back the terms of my vocabulary</label>
-        <select id="correction">
-          <option value="off">Never</option>
-          <option value="ask">When I ask, after the text is typed</option>
-          <option value="always">In every dictation, before it is typed</option>
-        </select>
-        <p class="hint">
-          The server's language model looks for words that were misheard for a term of your OpenHiNotes
-          vocabulary, and only those terms can take their place. "When I ask": the text is typed as heard; within
-          two minutes, the shortcut below, the "A" button of the small window or the tray menu replaces the words
-          that change, where they were typed. "In every dictation" adds the model's answer time to each one; without an
-          answer after 12 seconds, the text is typed as heard.
-        </p>
+          <fieldset>
+            <label class="choice"><input type="radio" name="hotkey-mode" value="toggle" /> Press to start, press again to stop</label>
+            <label class="choice"><input type="radio" name="hotkey-mode" value="hold" /> Record while the keys are held down</label>
+          </fieldset>
 
-        <label for="correct-hotkey">Shortcut that corrects the last dictation (optional)</label>
-        <div class="row">
-          <input id="correct-hotkey" type="text" readonly placeholder="None: click here, then press the keys" />
-          <button type="button" id="correct-hotkey-clear">None</button>
-        </div>
-        <p class="result" id="correct-hotkey-warning" role="status"></p>
-      </section>
+          <label for="second-hotkey">Second shortcut (optional)</label>
+          <div class="row">
+            <input id="second-hotkey" type="text" readonly placeholder="None: click here, then press the keys" />
+            <button type="button" id="second-hotkey-clear">None</button>
+          </div>
+          <p class="hint">
+            The same dictation with another language or another ending: English next to French, or a message that
+            leaves as soon as it is typed.
+          </p>
+          <p class="result" id="second-hotkey-warning" role="status"></p>
 
-      <section>
-        <h2>Text</h2>
-        <fieldset>
-          <label class="choice"><input type="radio" name="output" value="type" /> Type it where the cursor is</label>
-          <label class="choice"><input type="radio" name="output" value="paste" /> Paste it with Ctrl+V (faster for long texts, replaces the clipboard)</label>
-          <label class="choice"><input type="radio" name="output" value="clipboard" /> Only copy it to the clipboard</label>
-        </fieldset>
-        <label class="choice"><input type="checkbox" id="trailing-space" /> Add a space after the text</label>
-      </section>
+          <label for="second-language">Language with the second shortcut</label>
+          <select id="second-language">
+            <option value="same">Same as the first shortcut</option>
+          </select>
 
-      <section>
-        <h2>App</h2>
-        <fieldset>
-          <label class="choice"><input type="radio" name="tray-click" value="widget" /> Clicking the tray icon shows or hides the small window</label>
-          <label class="choice"><input type="radio" name="tray-click" value="dictate" /> Clicking the tray icon starts or stops a dictation</label>
-        </fieldset>
-        <label class="choice"><input type="checkbox" id="show-at-startup" /> Show the small window when the app starts</label>
-        <p class="hint">Off: only the tray icon, until you click it.</p>
-        <label class="choice"><input type="checkbox" id="pointer-badge" /> Show a mark against the mouse pointer during a dictation</label>
-        <p class="hint">Red and moving with your voice while recording, spinning while the text is on its way. It follows the pointer and lets clicks through.</p>
-        <label for="pointer-badge-position">Where the mark sits</label>
-        <select id="pointer-badge-position">
-          <option value="corner">Against the arrow, lower right</option>
-          <option value="under">Under the arrow</option>
-          <option value="top">Just above the tip</option>
-        </select>
-        <label for="pointer-badge-size">Size of the mark</label>
-        <select id="pointer-badge-size">
-          <option value="small">Small</option>
-          <option value="medium">Medium</option>
-          <option value="large">Large</option>
-        </select>
-        <p class="hint">Change one of these and the mark shows against the pointer for a few seconds, before you save.</p>
-        <label class="choice"><input type="checkbox" id="autostart" /> Start with Windows</label>
-      </section>
+          <label class="choice"><input type="checkbox" id="second-send" /> Press Enter after the text</label>
+          <p class="hint">
+            Sends the message in a chat, runs the line in a terminal. The text leaves as it was heard, without a
+            chance to read it first. Never with the first shortcut, the tray icon or the button.
+          </p>
+
+          <label for="erase-hotkey">Shortcut that erases the last dictation (optional)</label>
+          <div class="row">
+            <input id="erase-hotkey" type="text" readonly placeholder="None: click here, then press the keys" />
+            <button type="button" id="erase-hotkey-clear">None</button>
+          </div>
+          <p class="hint">
+            Presses Backspace once per character of the text, in the window it was typed into: the same as the
+            arrow of the small window. Once, within two minutes, and not after a dictation that pressed Enter.
+            It acts when you let go of the keys.
+          </p>
+          <p class="result" id="erase-hotkey-warning" role="status"></p>
+        </section>
+
+        <section>
+          <h2>Vocabulary</h2>
+          <label for="correction">Put back the terms of my vocabulary</label>
+          <select id="correction">
+            <option value="off">Never</option>
+            <option value="ask">When I ask, after the text is typed</option>
+            <option value="always">In every dictation, before it is typed</option>
+          </select>
+          <p class="hint">
+            The server's language model looks for words that were misheard for a term of your OpenHiNotes
+            vocabulary, and only those terms can take their place. "When I ask": the text is typed as heard; within
+            two minutes, the shortcut below, the "A" button of the small window or the tray menu replaces the words
+            that change, where they were typed. "In every dictation" adds the model's answer time to each one; without an
+            answer after 12 seconds, the text is typed as heard.
+          </p>
+
+          <label for="correct-hotkey">Shortcut that corrects the last dictation (optional)</label>
+          <div class="row">
+            <input id="correct-hotkey" type="text" readonly placeholder="None: click here, then press the keys" />
+            <button type="button" id="correct-hotkey-clear">None</button>
+          </div>
+          <p class="result" id="correct-hotkey-warning" role="status"></p>
+        </section>
+
+        <section>
+          <h2>Text</h2>
+          <fieldset>
+            <label class="choice"><input type="radio" name="output" value="type" /> Type it where the cursor is</label>
+            <label class="choice"><input type="radio" name="output" value="paste" /> Paste it with Ctrl+V (faster for long texts, replaces the clipboard)</label>
+            <label class="choice"><input type="radio" name="output" value="clipboard" /> Only copy it to the clipboard</label>
+          </fieldset>
+          <label class="choice"><input type="checkbox" id="trailing-space" /> Add a space after the text</label>
+        </section>
+      </div>
+
+      <div class="panel" id="panel-server" role="tabpanel" aria-labelledby="tab-server" hidden>
+        <section>
+          <h2>Server</h2>
+          <label for="server-url">OpenHiNotes address</label>
+          <input id="server-url" type="url" placeholder="https://notes.example.com" spellcheck="false" />
+
+          <label for="api-key">API key</label>
+          <input id="api-key" type="password" placeholder="ohn_…" spellcheck="false" />
+          <p class="hint" id="key-hint">
+            Create one in OpenHiNotes: Settings, API keys. To record meetings, tick "May add recordings to my
+            account" when you create it. It is kept in the Windows Credential Manager.
+          </p>
+
+          <div class="row">
+            <button type="button" id="test">Test connection</button>
+            <button type="button" id="forget" class="link" hidden>Forget the saved key</button>
+          </div>
+          <p class="result" id="test-result" role="status"></p>
+        </section>
+      </div>
+
+      <div class="panel" id="panel-app" role="tabpanel" aria-labelledby="tab-app" hidden>
+        <section>
+          <h2>App</h2>
+          <fieldset>
+            <label class="choice"><input type="radio" name="tray-click" value="widget" /> Clicking the tray icon shows or hides the small window</label>
+            <label class="choice"><input type="radio" name="tray-click" value="dictate" /> Clicking the tray icon starts or stops a dictation</label>
+          </fieldset>
+          <label class="choice"><input type="checkbox" id="show-at-startup" /> Show the small window when the app starts</label>
+          <p class="hint">Off: only the tray icon, until you click it.</p>
+          <label class="choice"><input type="checkbox" id="pointer-badge" /> Show a mark against the mouse pointer during a dictation</label>
+          <p class="hint">Red and moving with your voice while recording, spinning while the text is on its way. It follows the pointer and lets clicks through.</p>
+          <label for="pointer-badge-position">Where the mark sits</label>
+          <select id="pointer-badge-position">
+            <option value="corner">Against the arrow, lower right</option>
+            <option value="under">Under the arrow</option>
+            <option value="top">Just above the tip</option>
+          </select>
+          <label for="pointer-badge-size">Size of the mark</label>
+          <select id="pointer-badge-size">
+            <option value="small">Small</option>
+            <option value="medium">Medium</option>
+            <option value="large">Large</option>
+          </select>
+          <p class="hint">Change one of these and the mark shows against the pointer for a few seconds, before you save.</p>
+          <label class="choice"><input type="checkbox" id="autostart" /> Start with Windows</label>
+        </section>
+      </div>
 
       <footer>
         <p class="result" id="save-result" role="status"></p>
         <span id="version"></span>
+        <span id="live-note" hidden>On this tab, a change applies at once</span>
         <button type="button" id="close">Close</button>
         <button type="submit" id="save" class="primary">Save</button>
       </footer>
     </form>
 
-    <script src="settings.js"></script>
+    <script type="module" src="settings.js"></script>
+    <script type="module" src="meeting.js"></script>
   </body>
 </html>
