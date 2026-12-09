@@ -17,9 +17,11 @@ mod hotkey;
 pub mod inject;
 pub mod meeting;
 mod tray;
+mod widget;
 
 use tauri::{Manager, RunEvent, WindowEvent};
 
+use config::WidgetStyle;
 use controller::Controller;
 
 pub fn run() {
@@ -53,6 +55,7 @@ pub fn run() {
             commands::hide_widget,
             commands::move_widget,
             commands::widget_moved,
+            commands::widget_fold,
             commands::get_settings,
             commands::save_settings,
             commands::get_badge_look,
@@ -106,8 +109,9 @@ pub fn run() {
                 ));
             }
 
-            tray::place_widget(&handle);
-            if settings.show_at_startup {
+            widget::layout(&handle);
+            // Set to come up for the tray icon, it waits for the mouse
+            if settings.show_at_startup && settings.widget_style != WidgetStyle::Hover {
                 tray::show_widget(&handle);
             }
             controller::publish(&handle);
