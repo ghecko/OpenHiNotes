@@ -13,6 +13,7 @@ mod focus;
 mod history;
 mod hotkey;
 pub mod inject;
+pub mod meeting;
 mod tray;
 
 use tauri::{Manager, RunEvent, WindowEvent};
@@ -53,12 +54,22 @@ pub fn run() {
             commands::forget_api_key,
             commands::test_connection,
             commands::list_microphones,
+            commands::open_meeting,
+            commands::meeting_status,
+            commands::meeting_window,
+            commands::meeting_toggle,
+            commands::meeting_devices,
+            commands::meeting_use_device,
+            commands::meeting_keep_audio,
+            commands::meeting_send_again,
+            commands::meeting_discard,
             commands::quit,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             let config_dir = app.path().app_config_dir()?;
             diag::start(&config_dir);
+            app.manage(meeting::Meetings::new(&config_dir));
             app.manage(Controller::new(config_dir));
 
             tray::create(&handle)?;
@@ -93,6 +104,8 @@ pub fn run() {
                 tray::show_widget(&handle);
             }
             controller::publish(&handle);
+            // Recordings an earlier run could not send
+            meeting::send_next(&handle);
 
             // First run: there is nothing to dictate to yet
             if !handle.state::<Controller>().status().configured {
@@ -109,18 +122,23 @@ pub fn run() {
                     tray::hide_widget(window.app_handle());
                 }
             }
+            // The meeting window gone: nobody watches the levels any more.
+            // A recording in progress goes on, the tray icon says so.
+            if window.label() == tray::MEETING && matches!(event, WindowEvent::Destroyed) {
+                meeting::window_open(window.app_handle(), false);
+            }
         })
         .build(tauri::generate_context!())
         .expect("could not start OpenHiNotes Dictation");
 
-    app.run(|_app, event| {
+    app.run(|app, event| match event {
         // Closing the Settings window must not quit a tray app. Only an
         // explicit exit (the Quit menu) carries a code.
-        if let RunEvent::ExitRequested {
+        RunEvent::ExitRequested {
             api, code: None, ..
-        } = event
-        {
-            api.prevent_exit();
-        }
+        } => api.prevent_exit(),
+        // Quitting in the middle of a meeting keeps what was recorded
+        RunEvent::Exit => meeting::shutdown(app),
+        _ => {}
     });
 }

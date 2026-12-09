@@ -7,11 +7,16 @@ dictation app, a script, a shortcut. The browser session token lasts 24 hours
 and gives full access to the account; a key lasts until it is revoked (or
 until the expiry chosen at creation) and can only do what its scopes allow.
 
-Today there is one scope, `transcribe`: send audio, get the text back.
-Nothing is stored on the server.
+There are two scopes:
+
+| Scope | What the key may do |
+|---|---|
+| `transcribe` | Send audio, get the text back. Nothing is stored on the server. Every key has it unless it was created without. |
+| `record` | Add a recording to your account: it is transcribed in the background and kept with your other transcriptions. Off unless asked for when the key is created. |
 
 The app this was built for is in [`desktop/`](../desktop/README.md): a Windows
-tray app that types what you dictate where your cursor is.
+tray app that types what you dictate where your cursor is (`transcribe`), and
+that can record a meeting and send it to your account (`record`).
 
 ## Turning the feature on
 
@@ -24,6 +29,10 @@ turning it off refuses every existing key at once without deleting it.
 **Settings > API keys**: give the key a name ("Home PC"), choose an expiry,
 create. The key is shown once. Copy it into the app that needs it; the server
 only keeps its SHA-256 and cannot show it again.
+
+Tick **"May add recordings to my account"** for the key of an app that
+records meetings (the `record` scope). What a key may do is fixed when it is
+created: to change it, create another key and revoke the old one.
 
 A user can have up to 20 keys. Use one key per device: a lost laptop is then
 one click to revoke, and "last used" tells which device is still active.
@@ -71,18 +80,35 @@ stored and the text is not logged. `502` means the LLM could not be reached,
 took more than 30 seconds or did not answer in the expected form: keep your
 text as it is.
 
+A key with the `record` scope can add a recording to your account, as the
+web app does for an uploaded file:
+
+```bash
+curl -H "Authorization: Bearer ohn_..." \
+     -F "file=@Meeting-2026-12-09-140502.flac" -F "source_kind=desktop" \
+     https://your-host/api/transcriptions/queue
+```
+
+It answers `202` with the new transcription (`id`, `status: pending`) as soon
+as the file is stored; the transcription runs in the server's queue. Optional
+fields are those of the web upload: `language`, `keep_audio`, `num_speakers`,
+`review`, `auto_summarize`. The key cannot read the result: it shows up in
+your transcriptions in the web app.
+
 ## What a key can and cannot do
 
 | Route | With a key |
 |---|---|
 | `POST /api/transcriptions/oneshot` | Accepted (scope `transcribe`) |
 | `POST /api/transcriptions/oneshot/correct` | Accepted (scope `transcribe`) |
+| `POST /api/transcriptions/queue` | Accepted (scope `record`) |
 | `GET /api/api-keys/current` | Accepted (any valid key) |
 | Everything else | `403 API keys are not accepted on this endpoint` |
 
 A key cannot read or change transcriptions, collections, voice profiles or the
 account, cannot list, create or revoke keys, and an admin's key is not an
-admin session.
+admin session. A key with `record` adds to the account and nothing more: it
+cannot read, list or delete what it added.
 
 Errors an app should expect:
 

@@ -136,7 +136,7 @@ export interface Transcription {
   source_device_serial?: string | null;
   source_device_model?: string | null;
   /** Where the audio came from; null on combined recordings and rows created before it was recorded. */
-  source_kind?: 'device' | 'upload' | 'recording' | null;
+  source_kind?: 'device' | 'upload' | 'recording' | 'desktop' | null;
   /** What the transcription model did with the vocabulary it was sent; null when none was sent */
   vocabulary_bias?: 'used' | 'ignored' | null;
   /** The review by the LLM was asked for when the transcription was queued */

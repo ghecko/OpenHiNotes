@@ -222,7 +222,6 @@ def test_a_key_is_refused_everywhere_else(env):
     for method, path in [
         ("GET", "/api/transcriptions"),
         ("GET", "/api/transcriptions/queue/my"),
-        ("POST", "/api/transcriptions/queue"),
         ("GET", "/api/devices"),
         # A leaked key cannot list, mint or revoke keys
         ("GET", "/api/api-keys"),
@@ -273,8 +272,70 @@ def test_only_the_listed_routes_accept_an_api_key():
     assert accepting == {
         ("POST", "/api/transcriptions/oneshot"),
         ("POST", "/api/transcriptions/oneshot/correct"),
+        ("POST", "/api/transcriptions/queue"),
         ("GET", "/api/api-keys/current"),
     }
+
+
+def test_a_key_adds_a_recording_only_when_it_was_created_for_that(env):
+    """The meeting recorder of the desktop app: the recording joins the
+    owner's transcriptions. A key made for dictation cannot do it, and the
+    key that can still cannot read anything back."""
+    env.switch(True)
+    queued = []
+
+    async def fake_enqueue(transcription_id):
+        queued.append(transcription_id)
+        return 1
+
+    from app.services.queue import transcription_queue
+    env.monkeypatch.setattr(transcription_queue, "enqueue", fake_enqueue)
+
+    def record(headers, **form):
+        return env.client.post("/api/transcriptions/queue", headers=headers,
+                               files={"file": ("Meeting-2026-12-09-140502.flac", b"fLaC", "audio/flac")},
+                               data={"source_kind": "desktop", **form})
+
+    # The default key: dictation only
+    dictation = env.new_key()
+    assert dictation["scopes"] == ["transcribe"]
+    r = record(env.bearer(dictation["key"]))
+    assert (r.status_code, r.json()["detail"]) == (403, "This API key does not have the 'record' scope")
+    assert queued == []
+
+    recorder = env.new_key(scopes=["transcribe", "record"])
+    assert recorder["scopes"] == ["transcribe", "record"]
+    key = env.bearer(recorder["key"])
+    r = record(key, language="fr", keep_audio="true")
+    assert r.status_code == 202, r.text
+    body = r.json()
+    assert (body["original_filename"], body["source_kind"], body["status"]) == (
+        "Meeting-2026-12-09-140502.flac", "desktop", "pending")
+    assert body["language"] == "fr"
+    assert env.seen["user_id"] == env.users["alice"].id
+    assert [str(i) for i in queued] == [body["id"]]
+
+    # It is Alice's transcription: she sees it, Bob does not
+    assert env.client.get(f"/api/transcriptions/{body['id']}", headers=env.session("alice")).status_code == 200
+    assert env.client.get(f"/api/transcriptions/{body['id']}", headers=env.session("bob")).status_code in (403, 404)
+    # The key that added it cannot read it, list anything or delete it
+    for method, path in [
+        ("GET", f"/api/transcriptions/{body['id']}"),
+        ("GET", "/api/transcriptions"),
+        ("DELETE", f"/api/transcriptions/{body['id']}"),
+        ("GET", "/api/transcriptions/queue/my"),
+    ]:
+        r = env.client.request(method, path, headers=key)
+        assert (r.status_code, r.json()["detail"]) == (403, REFUSED), (method, path, r.text)
+
+    # A key that only records cannot dictate
+    only = env.new_key(scopes=["record"])
+    r = env.dictate(env.bearer(only["key"]))
+    assert (r.status_code, r.json()["detail"]) == (403, "This API key does not have the 'transcribe' scope")
+    assert record(env.bearer(only["key"])).status_code == 202
+    # And an origin it makes up is not taken as it is
+    r = record(key, source_kind="satellite")
+    assert r.status_code == 202 and r.json()["source_kind"] is None
 
 
 def test_revoked_expired_unknown_and_out_of_scope_keys(env):

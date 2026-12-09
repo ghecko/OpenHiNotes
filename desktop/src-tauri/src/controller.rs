@@ -379,6 +379,19 @@ impl Controller {
         Ok(())
     }
 
+    /// Change the settings in place and save them: for what is set outside
+    /// the Settings form (the devices picked in the meeting window).
+    pub fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap();
+        let mut settings = inner.settings.clone();
+        change(&mut settings);
+        if settings != inner.settings {
+            settings.save(&inner.config_dir)?;
+            inner.settings = settings;
+        }
+        Ok(())
+    }
+
     /// Remember where the user dragged the small window.
     pub fn set_widget_position(&self, position: (i32, i32)) {
         let mut inner = self.inner.lock().unwrap();
