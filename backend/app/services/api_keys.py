@@ -26,10 +26,13 @@ ENABLED_SETTING_KEY = "api_keys_enabled"
 MAX_KEYS_PER_USER = 20
 
 SCOPE_TRANSCRIBE = "transcribe"
+SCOPE_RECORD = "record"
 # scope -> what a key carrying it may do
 SCOPES = {
     SCOPE_TRANSCRIBE: "Send audio and get the text back (one-shot, nothing is stored)",
+    SCOPE_RECORD: "Add recordings to the account: they are transcribed and kept like any other",
 }
+# A key only writes to the account when that was asked for at its creation
 DEFAULT_SCOPES = [SCOPE_TRANSCRIBE]
 
 _DISPLAY_PREFIX_LENGTH = len(API_KEY_PREFIX) + 6

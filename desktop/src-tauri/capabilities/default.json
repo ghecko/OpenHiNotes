@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "What the windows may do besides calling this app's own commands: receive its events.",
-  "windows": ["widget", "settings", "badge"],
+  "windows": ["widget", "settings", "badge", "meeting"],
   "permissions": ["core:event:default"]
 }

@@ -26,6 +26,7 @@ from app.dependencies import get_current_user  # noqa: E402
 from app.models.transcription import Transcription  # noqa: E402
 from app.models.user import User  # noqa: E402
 from app.routers import devices as devices_router, transcriptions as transcriptions_router  # noqa: E402
+from app.services.auth import AuthService  # noqa: E402
 from app.services.transcription import TranscriptionService  # noqa: E402
 
 H1, P1 = "H1SERIAL0001", "P1SERIAL0002"
@@ -96,9 +97,15 @@ def env(tmp_path, monkeypatch):
         who["user"] = users[name]
         return client
 
+    def session():
+        """Headers of the current user's browser session. The upload route
+        also takes API keys, so it reads the token itself."""
+        u = who["user"]
+        return {"Authorization": f"Bearer {AuthService.create_access_token(u.id, u.email, u.role.value)}"}
+
     yield type("Env", (), {"client": client, "as_user": staticmethod(as_user),
                            "origins": staticmethod(origins), "kinds": staticmethod(kinds),
-                           "monkeypatch": monkeypatch})
+                           "session": staticmethod(session), "monkeypatch": monkeypatch})
     asyncio.run(engine.dispose())
 
 
@@ -157,7 +164,7 @@ def test_origin_is_returned_and_recorded_at_upload(env):
     env.monkeypatch.setattr(transcription_queue, "enqueue", fake_enqueue)
 
     r = env.client.post(
-        "/api/transcriptions/queue",
+        "/api/transcriptions/queue", headers=env.session(),
         files={"file": ("new-on-p1.hda", b"x", "audio/wav")},
         data={"source_device_serial": f" {P1} ", "source_device_model": "hidock-p1"},
     )
@@ -168,7 +175,7 @@ def test_origin_is_returned_and_recorded_at_upload(env):
 
     # Web upload: no origin, and a model alone is not an origin
     r = env.client.post(
-        "/api/transcriptions/queue",
+        "/api/transcriptions/queue", headers=env.session(),
         files={"file": ("meeting.mp3", b"x", "audio/mpeg")},
         data={"source_device_model": "hidock-p1", "source_kind": "upload"},
     )
@@ -178,7 +185,8 @@ def test_origin_is_returned_and_recorded_at_upload(env):
 
     # Recorded in the browser; an unknown kind is dropped, a serial wins over the kind
     post = lambda name, data: env.client.post(  # noqa: E731
-        "/api/transcriptions/queue", files={"file": (name, b"x", "audio/webm")}, data=data).json()
+        "/api/transcriptions/queue", headers=env.session(), files={"file": (name, b"x", "audio/webm")},
+        data=data).json()
     assert post("recording-1.webm", {"source_kind": "recording"})["source_kind"] == "recording"
     assert post("x.webm", {"source_kind": "whatever"})["source_kind"] is None
     assert post("y.hda", {"source_kind": "upload", "source_device_serial": H1})["source_kind"] == "device"

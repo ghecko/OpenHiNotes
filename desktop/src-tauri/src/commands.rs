@@ -1,4 +1,4 @@
-//! What the two windows can ask for. The API key only travels from the
+//! What the windows can ask for. The API key only travels from the
 //! Settings form to here; it is never sent back to a window.
 
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,9 @@ use crate::api::{self, ApiClient, Identity};
 use crate::audio::{self, InputDevice};
 use crate::config::{self, BadgePosition, BadgeSize, Settings, Trigger};
 use crate::controller::{self, Controller, Phase, Status};
+use crate::meeting::capture::DeviceInfo;
+use crate::meeting::session::{ME, OTHERS};
+use crate::meeting::{self, MeetingStatus};
 use crate::{badge, hotkey, inject, tray};
 
 #[tauri::command]
@@ -153,8 +156,12 @@ pub fn save_settings(app: AppHandle, form: SettingsForm) -> Result<SettingsView,
     let previous = controller.settings();
 
     let mut settings = form.settings.cleaned();
-    // The small window's position is not part of the form
+    // The small window's position is not part of the form, nor is what the
+    // meeting window sets
     settings.widget_position = previous.widget_position;
+    settings.meeting_output = previous.meeting_output.clone();
+    settings.meeting_microphone = previous.meeting_microphone.clone();
+    settings.meeting_keep_audio = previous.meeting_keep_audio;
     if !settings.server_url.is_empty() {
         settings.server_url = api::normalize_base_url(&settings.server_url)?;
     }
@@ -264,6 +271,66 @@ pub async fn list_microphones() -> Result<Vec<InputDevice>, String> {
     tauri::async_runtime::spawn_blocking(audio::list_input_devices)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn open_meeting(app: AppHandle) {
+    tray::open_meeting(&app);
+}
+
+#[tauri::command]
+pub fn meeting_status(app: AppHandle) -> MeetingStatus {
+    meeting::status(&app)
+}
+
+/// The meeting window is there (levels are wanted) or is going away.
+#[tauri::command]
+pub fn meeting_window(app: AppHandle, open: bool) {
+    meeting::window_open(&app, open);
+}
+
+#[tauri::command]
+pub fn meeting_toggle(app: AppHandle) {
+    meeting::toggle(&app);
+}
+
+/// What each source can be recorded from right now.
+#[derive(Serialize)]
+pub struct MeetingDevices {
+    output: Vec<DeviceInfo>,
+    microphone: Vec<DeviceInfo>,
+}
+
+#[tauri::command]
+pub async fn meeting_devices() -> Result<MeetingDevices, String> {
+    tauri::async_runtime::spawn_blocking(|| MeetingDevices {
+        output: meeting::capture::list(OTHERS),
+        microphone: meeting::capture::list(ME),
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// `source`: "output" or "microphone". `device` empty: the system's default.
+#[tauri::command]
+pub fn meeting_use_device(app: AppHandle, source: String, device: String) {
+    let source = if source == "output" { OTHERS } else { ME };
+    meeting::use_device(&app, source, device);
+}
+
+#[tauri::command]
+pub fn meeting_keep_audio(app: AppHandle, keep: bool) {
+    meeting::set_keep_audio(&app, keep);
+}
+
+#[tauri::command]
+pub fn meeting_send_again(app: AppHandle) {
+    meeting::send_again(&app);
+}
+
+#[tauri::command]
+pub fn meeting_discard(app: AppHandle, file: String) {
+    meeting::discard(&app, &file);
 }
 
 #[tauri::command]

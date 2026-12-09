@@ -151,6 +151,15 @@ pub struct Settings {
     pub trailing_space: bool,
     /// Top-left corner of the small window, in physical pixels. None = bottom right.
     pub widget_position: Option<(i32, i32)>,
+    /// Meeting recordings: the output whose sound is recorded (what the
+    /// others say). A device name, or part of one. Empty = the default
+    /// output of the system, followed when it changes.
+    pub meeting_output: String,
+    /// Meeting recordings: the microphone. Same rules.
+    pub meeting_microphone: String,
+    /// Ask the server to keep the audio of a meeting next to its transcript
+    /// (the server only does when its administrator allows it)
+    pub meeting_keep_audio: bool,
 }
 
 impl Default for Settings {
@@ -176,6 +185,9 @@ impl Default for Settings {
             max_seconds: 300,
             trailing_space: true,
             widget_position: None,
+            meeting_output: String::new(),
+            meeting_microphone: String::new(),
+            meeting_keep_audio: true,
         }
     }
 }
@@ -201,6 +213,8 @@ impl Settings {
             self.second_language.clear();
         }
         self.max_seconds = self.max_seconds.clamp(MIN_MAX_SECONDS, MAX_MAX_SECONDS);
+        self.meeting_output = self.meeting_output.trim().to_string();
+        self.meeting_microphone = self.meeting_microphone.trim().to_string();
         self
     }
 

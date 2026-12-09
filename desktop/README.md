@@ -6,8 +6,72 @@ transcribed by your own OpenHiNotes server; nothing is stored there.
 
 Any microphone works, including a HiDock H1 or P1 plugged in over USB.
 
+It can also [record a meeting](#recording-a-meeting): what the computer plays
+and your microphone, sent to your OpenHiNotes account to be transcribed like a
+recording pulled from a HiDock.
+
 It needs an OpenHiNotes server with API keys enabled, see
 [docs/API_KEYS.md](../docs/API_KEYS.md).
+
+## Recording a meeting
+
+Tray icon > **Meeting recorder…** opens a window with the two things that are
+recorded and a level meter for each:
+
+- **The others: what this computer plays.** Windows gives an application that
+  asks for it a copy of everything an output plays. Nothing is installed and
+  the app is not on the path of the call: no added delay, nothing to select in
+  Teams or Zoom, and the call goes on if this app stops. This part needs
+  Windows; elsewhere only the microphone is recorded.
+- **You: the microphone.** Opened next to the meeting application, which
+  keeps using it.
+
+The levels are live while the window is open, so you can check both before a
+meeting; nothing is recorded or sent until **Start recording** (in the window
+or in the tray menu). The window can be closed during a recording: the tray
+icon shows that it goes on.
+
+**Which device.** Each list starts with "Windows default, followed when it
+changes": if the default output becomes your headset, the recording moves to
+it. You can also pick a device by name, before or during a recording; the one
+in use keeps recording until the new one has started. A device that goes away
+(a headset switched off) leaves silence and is replaced by the default one;
+a preferred device that comes back is taken again. One thing to know: Teams
+and Zoom choose their own devices. If the meeting plays in a headset while
+the Windows default output is the loudspeakers, pick the headset in the list:
+the meter of "the others" shows whether the app hears the call.
+
+**What is recorded.** One file, both sources mixed, 16 kHz mono FLAC (about
+60 MB an hour), under `meetings` in the app's folder
+(`%APPDATA%\com.openhinotes.dictation`). On loudspeakers the microphone picks
+up the other people as well; with a headset the two are clean. Muting
+yourself in the meeting application does not mute the recording; the mute
+button of a headset does. The other participants see nothing: telling them is
+yours to do.
+
+**Where it goes.** When you stop, the file is sent to your server, which
+transcribes it in its queue; it then shows up in your transcriptions, marked
+"Desktop app", and the local file is removed. If the server cannot be reached
+the file stays, listed in the window with the reason, until "Send again"
+works or you delete it. A recording cut short by a crash is found again at
+the next start and sent.
+
+**The key.** Adding recordings to an account is a permission of its own: the
+API key needs "May add recordings to my account", ticked when the key is
+created in OpenHiNotes (Settings > API keys). A key made for dictation only
+is refused; the window says so when it opens. See
+[docs/API_KEYS.md](../docs/API_KEYS.md).
+
+To check the capture on a machine without the window or the server:
+
+```powershell
+cd desktop\src-tauri
+cargo test --test meeting_devices -- --ignored --nocapture
+```
+
+It lists the devices, records ten seconds of what plays and of the
+microphone, prints the level of each every second and leaves the file in the
+temporary folder.
 
 ## When something goes wrong
 

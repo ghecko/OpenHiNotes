@@ -1,7 +1,7 @@
 import { DeviceModel, HiDockDevice, KnownDevice, Transcription } from '@/types';
 import { MODEL_LABELS } from '@/services/deviceService';
 
-export type SourceKind = 'device' | 'upload' | 'recording';
+export type SourceKind = 'device' | 'upload' | 'recording' | 'desktop';
 
 /**
  * Where the audio of a transcription came from and, for a HiDock recording,
@@ -20,6 +20,8 @@ export type AudioLocation =
   | { kind: 'none' }
   | { kind: 'upload' }
   | { kind: 'recording' }
+  /** Recorded by the desktop app during a meeting */
+  | { kind: 'desktop' }
   | { kind: 'on_device'; device: string }
   | { kind: 'other_device'; device: string; seenAt: string | null }
   | { kind: 'orphan'; device: string | null };
@@ -52,12 +54,15 @@ export function deviceLabel(serial: string, model: string | null | undefined, kn
 }
 
 const BROWSER_RECORDING = /^recording-\d{4}-\d{2}-\d{2}-[\d-]+\.webm$/i;
+// "Meeting-2026-12-09-140502.flac"
+const DESKTOP_RECORDING = /^Meeting-\d{4}-\d{2}-\d{2}-\d{6}\.flac$/i;
 // "2026Apr12-122606-Rec54.hda", "2025Jul03-091500-Wip02.wav"
 const HIDOCK_FILE = /\.hda$|^\d{4}[a-z]{3}\d{2}-\d{6}-[a-z]+\d+\.\w+$/i;
 
 /** Source of a transcription created before sources were recorded, from its file name. */
 export function guessSourceKind(fileName: string): SourceKind {
   if (BROWSER_RECORDING.test(fileName)) return 'recording';
+  if (DESKTOP_RECORDING.test(fileName)) return 'desktop';
   return HIDOCK_FILE.test(fileName) ? 'device' : 'upload';
 }
 
@@ -92,7 +97,7 @@ export function locateAudio(t: Located, ctx: AudioLocationContext): AudioLocatio
 
   const origin = t.source_device_serial || null;
   const kind: SourceKind | null = t.source_kind ?? (origin ? 'device' : null);
-  if (kind === 'upload' || kind === 'recording') return { kind };
+  if (kind === 'upload' || kind === 'recording' || kind === 'desktop') return { kind };
   if (!kind) {
     // Created before sources were recorded: go by the file name, unless one of
     // the user's devices is known to have held the file.

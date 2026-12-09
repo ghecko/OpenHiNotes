@@ -1,4 +1,4 @@
-//! The icon in the notification area, its menu, and the two windows.
+//! The icon in the notification area, its menu, and the windows.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -13,10 +13,11 @@ use tauri::{
 
 use crate::config::{OutputMode, TrayClick, Trigger};
 use crate::controller::{self, Controller, Phase, Status};
-use crate::{history, inject};
+use crate::{history, inject, meeting};
 
 pub const WIDGET: &str = "widget";
 pub const SETTINGS: &str = "settings";
+pub const MEETING: &str = "meeting";
 const TRAY: &str = "main";
 
 const ICON_IDLE: Image<'static> = include_image!("icons/tray-idle.png");
@@ -26,6 +27,7 @@ const ICON_BUSY: Image<'static> = include_image!("icons/tray-busy.png");
 /// Set while the settings window is being created, so a second click during
 /// that time does not start a second one.
 static SETTINGS_OPENING: AtomicBool = AtomicBool::new(false);
+static MEETING_OPENING: AtomicBool = AtomicBool::new(false);
 
 /// Start of the menu ids of the last dictations: "recent-0" is the latest.
 const RECENT: &str = "recent-";
@@ -46,6 +48,8 @@ struct TrayMenu {
     erase: MenuItem<tauri::Wry>,
     correct: MenuItem<tauri::Wry>,
     widget: MenuItem<tauri::Wry>,
+    /// "Record a meeting" / "Stop the meeting recording"
+    meeting: MenuItem<tauri::Wry>,
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
@@ -78,13 +82,33 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let widget = MenuItem::with_id(app, "widget", "Hide the window", true, None::<&str>)?;
+    let record = MenuItem::with_id(app, "meeting", RECORD_MEETING, true, None::<&str>)?;
+    let meeting_window = MenuItem::with_id(
+        app,
+        "meeting-window",
+        "Meeting recorder…",
+        true,
+        None::<&str>,
+    )?;
+    let meeting_separator = PredefinedMenuItem::separator(app)?;
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(
         app,
         &[
-            &dictate, &retry, &recent, &correct, &erase, &widget, &settings, &separator, &quit,
+            &dictate,
+            &retry,
+            &recent,
+            &correct,
+            &erase,
+            &meeting_separator,
+            &record,
+            &meeting_window,
+            &separator,
+            &widget,
+            &settings,
+            &quit,
         ],
     )?;
 
@@ -104,6 +128,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             }
             "widget" => toggle_widget(app),
             "settings" => open_settings(app),
+            "meeting" => meeting::toggle(app),
+            "meeting-window" => open_meeting(app),
             "quit" => app.exit(0),
             id => {
                 let index = id.strip_prefix(RECENT).and_then(|n| n.parse().ok());
@@ -138,28 +164,54 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         erase,
         correct,
         widget,
+        meeting: record,
     });
     Ok(())
 }
 
-/// Bring the icon, its tooltip and its menu in line with the state.
-pub fn refresh(app: &AppHandle, status: &Status) {
-    let (icon, tooltip, action) = match status.phase {
-        Phase::Idle => (ICON_IDLE, "OpenHiNotes Dictation", "Start dictation"),
-        Phase::Recording => (
-            ICON_RECORDING,
-            "OpenHiNotes Dictation: recording",
-            "Stop and transcribe",
-        ),
+const RECORD_MEETING: &str = "Record a meeting";
+
+/// Bring the icon and the menu in line with whether a meeting is recorded.
+pub fn refresh_meeting(app: &AppHandle, recording: bool) {
+    if let Some(menu) = app.try_state::<TrayMenu>() {
+        let _ = menu.meeting.set_text(if recording {
+            "Stop the meeting recording"
+        } else {
+            RECORD_MEETING
+        });
+    }
+    refresh_icon(app, &app.state::<Controller>().status());
+}
+
+/// The icon and its tooltip: a dictation in progress comes first, then a
+/// meeting being recorded.
+fn refresh_icon(app: &AppHandle, status: &Status) {
+    let meeting = app
+        .try_state::<meeting::Meetings>()
+        .is_some_and(|meetings| meetings.is_recording());
+    let (icon, tooltip) = match status.phase {
+        Phase::Idle if meeting => (ICON_RECORDING, "OpenHiNotes Dictation: recording a meeting"),
+        Phase::Idle => (ICON_IDLE, "OpenHiNotes Dictation"),
+        Phase::Recording => (ICON_RECORDING, "OpenHiNotes Dictation: recording"),
         Phase::Transcribing if status.correcting => {
-            (ICON_BUSY, "OpenHiNotes Dictation: correcting", "Cancel")
+            (ICON_BUSY, "OpenHiNotes Dictation: correcting")
         }
-        Phase::Transcribing => (ICON_BUSY, "OpenHiNotes Dictation: transcribing", "Cancel"),
+        Phase::Transcribing => (ICON_BUSY, "OpenHiNotes Dictation: transcribing"),
     };
     if let Some(tray) = app.tray_by_id(TRAY) {
         let _ = tray.set_icon(Some(icon));
         let _ = tray.set_tooltip(Some(tooltip));
     }
+}
+
+/// Bring the icon, its tooltip and its menu in line with the state.
+pub fn refresh(app: &AppHandle, status: &Status) {
+    let action = match status.phase {
+        Phase::Idle => "Start dictation",
+        Phase::Recording => "Stop and transcribe",
+        Phase::Transcribing => "Cancel",
+    };
+    refresh_icon(app, status);
     if let Some(menu) = app.try_state::<TrayMenu>() {
         let _ = menu.dictate.set_text(action);
         let _ = menu
@@ -335,6 +387,39 @@ pub fn open_settings(app: &AppHandle) {
         SETTINGS_OPENING.store(false, Ordering::SeqCst);
         if let Err(error) = built {
             eprintln!("Could not open the settings window: {error}");
+        }
+    });
+}
+
+/// Shows the meeting window, creating it on first use (on its own thread,
+/// for the reason given above `open_settings`).
+pub fn open_meeting(app: &AppHandle) {
+    if MEETING_OPENING.load(Ordering::SeqCst) {
+        return;
+    }
+    if let Some(window) = app.get_webview_window(MEETING) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return;
+    }
+    if MEETING_OPENING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let built =
+            WebviewWindowBuilder::new(&app, MEETING, WebviewUrl::App("meeting.html".into()))
+                .title("OpenHiNotes: meeting recorder")
+                .inner_size(460.0, 660.0)
+                .min_inner_size(400.0, 420.0)
+                .resizable(true)
+                .maximizable(false)
+                .center()
+                .build();
+        MEETING_OPENING.store(false, Ordering::SeqCst);
+        if let Err(error) = built {
+            eprintln!("Could not open the meeting window: {error}");
         }
     });
 }
