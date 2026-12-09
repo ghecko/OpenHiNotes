@@ -1,5 +1,10 @@
-// The Settings window. The API key only ever goes from this form to the app:
-// what comes back is the first characters of the saved key, to recognise it.
+// The tabs that hold settings: Dictation, Server, App. What they show is
+// saved with the Save button; the Meeting tab (meeting.js) applies its changes
+// at once. The API key only ever goes from this form to the app: what comes
+// back is the first characters of the saved key, to recognise it.
+
+import { captureShortcut } from './shortcut.js';
+import { currentTab } from './tabs.js';
 
 const { invoke } = window.__TAURI__.core;
 
@@ -29,6 +34,8 @@ const fields = {
 let hasSavedKey = false;
 /** The shortcuts the form holds. A field shows its own, or "Press the keys…" while it listens. */
 const hotkeys = { main: '', second: '', correct: '', erase: '' };
+/** Something in the form differs from what is saved */
+let unsaved = false;
 
 // The second shortcut offers the same languages as the first, after "Same as the first shortcut"
 for (const option of fields.language.options) {
@@ -53,6 +60,23 @@ function setSelect(select, value, label) {
 function say(element, text, kind) {
   element.textContent = text || '';
   element.dataset.kind = text ? kind || 'info' : '';
+}
+
+/** Save has nothing to do on the Meeting tab, unless another tab was changed. */
+function renderFooter() {
+  const nothingToSave = currentTab() === 'meeting' && !unsaved;
+  $('save').hidden = nothingToSave;
+  $('live-note').hidden = !nothingToSave;
+}
+
+const NOT_SAVED = 'Not saved yet';
+
+function setUnsaved(value) {
+  const result = $('save-result');
+  if (value && !unsaved) say(result, NOT_SAVED, 'warning');
+  if (!value && result.textContent === NOT_SAVED) say(result, '');
+  unsaved = value;
+  renderFooter();
 }
 
 function show(view) {
@@ -152,6 +176,9 @@ $('test').addEventListener('click', async () => {
     if (check.identity.expires_at) {
       text += ` The key expires on ${serverDate(check.identity.expires_at).toLocaleDateString()}.`;
     }
+    text += check.identity.scopes.includes('record')
+      ? ' It may also add meeting recordings to your account.'
+      : ' It may not add meeting recordings to your account: to record meetings, create a key with "May add recordings to my account".';
     if (check.cleartext) {
       text += ' Warning: this address is not https, so the key and your recordings travel unencrypted.';
     }
@@ -166,87 +193,29 @@ $('test').addEventListener('click', async () => {
 $('forget').addEventListener('click', async () => {
   try {
     show(await invoke('forget_api_key'));
+    // The form shows what is saved again
+    setUnsaved(false);
     say($('test-result'), 'The saved key was removed from this computer. Revoke it in OpenHiNotes if it is no longer needed.');
   } catch (error) {
     say($('test-result'), String(error), 'error');
   }
 });
 
-// Shortcut capture: click the field, press the combination.
-const MODIFIER_KEYS = new Set(['Control', 'Alt', 'Shift', 'Meta', 'AltGraph']);
-
-function keyName(code) {
-  const letter = /^Key([A-Z])$/.exec(code);
-  if (letter) return letter[1];
-  const digit = /^Digit([0-9])$/.exec(code);
-  if (digit) return digit[1];
-  return code;
-}
-
-function heldModifiers(event) {
-  const parts = [];
-  if (event.ctrlKey) parts.push('Ctrl');
-  if (event.altKey) parts.push('Alt');
-  if (event.shiftKey) parts.push('Shift');
-  if (event.metaKey) parts.push('Super');
-  return parts;
-}
-
-// A field listens from the moment it has the focus. Meanwhile the app lets
-// go of its own shortcuts, so a current combination can be pressed again
-// without starting a dictation.
-function captureShortcut(field, clearButton, slot) {
-  const IDLE = 'None: click here, then press the keys';
-  const LISTENING = 'Press the keys…';
-  const showHeld = (event) => {
-    const modifiers = heldModifiers(event);
-    // What is held so far: "Ctrl+Alt+…"
-    field.placeholder = modifiers.length ? `${modifiers.join('+')}+…` : LISTENING;
-  };
-
-  field.addEventListener('focus', () => {
-    field.classList.add('listening');
-    field.value = '';
-    field.placeholder = LISTENING;
-    invoke('pause_hotkey');
-  });
-
-  field.addEventListener('blur', () => {
-    field.classList.remove('listening');
-    field.placeholder = IDLE;
-    field.value = hotkeys[slot];
-    invoke('resume_hotkey');
-  });
-
-  field.addEventListener('keydown', (event) => {
-    if (event.key === 'Tab') return; // keep keyboard navigation working
-    event.preventDefault();
-    if (event.key === 'Escape') {
-      field.blur();
-      return;
-    }
-    if (MODIFIER_KEYS.has(event.key) || !event.code) {
-      showHeld(event);
-      return;
-    }
-    hotkeys[slot] = [...heldModifiers(event), keyName(event.code)].join('+');
-    field.blur();
-  });
-
-  field.addEventListener('keyup', (event) => {
-    if (field.classList.contains('listening')) showHeld(event);
-  });
-
-  clearButton.addEventListener('click', () => {
-    hotkeys[slot] = '';
-    field.value = '';
+// The four shortcuts of the form: kept here until Save
+for (const [slot, field, clear] of [
+  ['main', fields.hotkey, $('hotkey-clear')],
+  ['second', fields.secondHotkey, $('second-hotkey-clear')],
+  ['correct', fields.correctHotkey, $('correct-hotkey-clear')],
+  ['erase', fields.eraseHotkey, $('erase-hotkey-clear')],
+]) {
+  captureShortcut(field, clear, {
+    read: () => hotkeys[slot],
+    write: (text) => {
+      if (hotkeys[slot] !== text) setUnsaved(true);
+      hotkeys[slot] = text;
+    },
   });
 }
-
-captureShortcut(fields.hotkey, $('hotkey-clear'), 'main');
-captureShortcut(fields.secondHotkey, $('second-hotkey-clear'), 'second');
-captureShortcut(fields.correctHotkey, $('correct-hotkey-clear'), 'correct');
-captureShortcut(fields.eraseHotkey, $('erase-hotkey-clear'), 'erase');
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -255,6 +224,7 @@ form.addEventListener('submit', async (event) => {
   say(result, '');
   try {
     show(await invoke('save_settings', { form: collect() }));
+    setUnsaved(false);
     say(result, 'Saved', 'ok');
   } catch (error) {
     say(result, String(error), 'error');
@@ -276,8 +246,16 @@ for (const field of [fields.pointerBadge, fields.pointerBadgePosition, fields.po
   field.addEventListener('change', previewBadge);
 }
 
+// Anything typed, ticked or chosen in one of the three tabs
+for (const panel of ['panel-dictation', 'panel-server', 'panel-app']) {
+  $(panel).addEventListener('input', () => setUnsaved(true));
+  $(panel).addEventListener('change', () => setUnsaved(true));
+}
+document.addEventListener('tab', renderFooter);
+
 $('close').addEventListener('click', () => invoke('close_settings'));
 fields.microphone.addEventListener('focus', loadMicrophones);
 
 invoke('get_settings').then(show);
 loadMicrophones();
+renderFooter();

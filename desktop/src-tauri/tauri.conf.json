@@ -14,7 +14,7 @@
         "label": "widget",
         "url": "index.html",
         "title": "OpenHiNotes Dictation",
-        "width": 320,
+        "width": 360,
         "height": 64,
         "resizable": false,
         "maximizable": false,

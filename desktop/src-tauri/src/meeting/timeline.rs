@@ -84,6 +84,15 @@ impl Mixer {
         self.cursor
     }
 
+    /// One more source, from now on. Returns its place in `tracks`.
+    pub fn add_track(&mut self) -> usize {
+        self.tracks.push(Track {
+            base: self.cursor,
+            ..Track::default()
+        });
+        self.tracks.len() - 1
+    }
+
     /// Mix everything up to position `until` and add it to `out` as 16-bit
     /// samples. Positions already mixed are not mixed again.
     pub fn mix_until(&mut self, until: u64, out: &mut Vec<i32>) {
@@ -272,6 +281,31 @@ mod tests {
         let silent = out.iter().filter(|s| **s == 0).count();
         // 1 % of a minute is missing, give or take the tolerance at the end
         assert!((9_000..=15_000).contains(&silent), "{silent}");
+    }
+
+    #[test]
+    fn a_source_that_joins_later_starts_where_the_recording_is() {
+        let mut mixer = Mixer::new(1);
+        let mut now = 0;
+        let mut out = Vec::new();
+        for _ in 0..100 {
+            now += BLOCK as u64;
+            mixer.tracks[0].place(&[0.25; BLOCK], now);
+        }
+        mixer.mix_until(now - LATENESS, &mut out);
+        // A headset is switched on one second into the meeting
+        let headset = mixer.add_track();
+        assert_eq!(headset, 1);
+        for _ in 0..100 {
+            now += BLOCK as u64;
+            mixer.tracks[0].place(&[0.25; BLOCK], now);
+            mixer.tracks[headset].place(&[0.5; BLOCK], now);
+            mixer.mix_until(now - LATENESS, &mut out);
+        }
+        mixer.mix_until(now, &mut out);
+        assert_eq!(out.len(), 32_000);
+        assert!(out[..16_000].iter().all(|s| *s == level(0.25)));
+        assert!(out[16_000..].iter().all(|s| *s == level(0.75)));
     }
 
     #[test]

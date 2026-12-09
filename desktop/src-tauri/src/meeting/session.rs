@@ -18,6 +18,13 @@
 //! preferred one coming back) and says so with [`Message::Wanted`]. A
 //! follower that looks at which device the meeting application plays to can
 //! say the same thing the same way.
+//!
+//! The output can also be "every output" ([`EVERY_OUTPUT`]): a meeting
+//! application plays where it was told to, which is often not the default
+//! output of the system (the call in the headset, the system sounds in the
+//! loudspeakers). Each output is then recorded on a track of its own and
+//! they are all mixed: whichever carries the call, it is in the recording,
+//! and an output that plays nothing adds nothing.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +45,8 @@ pub const SOURCES: usize = 2;
 pub const OTHERS: usize = 0;
 /// The microphone
 pub const ME: usize = 1;
+/// What the user asks for to have every output recorded at once
+pub const EVERY_OUTPUT: &str = "*";
 
 /// How often the session mixes and reports
 const TICK: Duration = Duration::from_millis(100);
@@ -49,6 +58,10 @@ const RETRY_AFTER: Duration = Duration::from_secs(10);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(12);
 /// A source that delivered a block less than this long ago is delivering
 const HEARD_WITHIN: Duration = Duration::from_millis(600);
+/// Louder than this is sound, not the noise floor of a silent output
+const SOUND: f32 = 0.002;
+/// An output that made a sound less than this long ago is the one playing
+const PLAYING_WITHIN: Duration = Duration::from_secs(3);
 
 /// Where captures come from.
 pub trait Devices: Send + Sync + 'static {
@@ -67,6 +80,9 @@ pub trait Devices: Send + Sync + 'static {
 
     /// Name of the device `open` would pick at this moment, if there is one.
     fn wanted(&self, source: usize, preferred: &str) -> Option<String>;
+
+    /// Names of the devices `source` can be recorded from right now.
+    fn names(&self, source: usize) -> Vec<String>;
 }
 
 pub enum Message {
@@ -100,16 +116,23 @@ pub enum Message {
         source: usize,
         name: Option<String>,
     },
+    /// The follower's view: the outputs the system has now
+    Outputs {
+        names: Vec<String>,
+    },
     Stop,
 }
 
 /// What the window shows for one source.
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct SourceView {
-    /// What the user asked for; empty = the default device of the system
+    /// What the user asked for; empty = the default device of the system,
+    /// [`EVERY_OUTPUT`] = every output at once
     pub preferred: String,
-    /// The device in use
+    /// The device in use. With every output: the ones that are playing.
     pub device: Option<String>,
+    /// How many devices are open for this source (several with every output)
+    pub open: usize,
     /// Another device is being opened
     pub switching: bool,
     /// Audio arrived in the last moments. A loopback is quiet while nothing plays.
@@ -160,6 +183,21 @@ struct Source {
     refused: Option<Duration>,
 }
 
+/// One of the outputs, when every output is recorded.
+struct Output {
+    name: String,
+    /// Its place in the mix
+    track: usize,
+    live: Option<Live>,
+    opening: Option<Opening>,
+    note: Option<String>,
+    peak: f32,
+    last_block: Option<Duration>,
+    /// When it was last louder than silence
+    last_sound: Option<Duration>,
+    refused: Option<Duration>,
+}
+
 /// The logic of a session, without its thread or its clock: every call says
 /// what time it is.
 pub struct Engine {
@@ -167,6 +205,8 @@ pub struct Engine {
     events: Sender<Message>,
     started: Instant,
     sources: [Source; SOURCES],
+    /// The outputs known so far, used when every output is recorded
+    outputs: Vec<Output>,
     mixer: Mixer,
     /// None: a level test, nothing is written
     writer: Option<FlacWriter>,
@@ -188,6 +228,7 @@ impl Engine {
             events,
             started,
             sources: Default::default(),
+            outputs: Vec::new(),
             mixer: Mixer::new(SOURCES),
             writer,
             mixed: Vec::new(),
@@ -201,21 +242,88 @@ impl Engine {
         engine
     }
 
-    fn open(&mut self, source: usize, now: Duration) {
+    fn every_output(&self) -> bool {
+        self.sources[OTHERS].preferred == EVERY_OUTPUT
+    }
+
+    fn capture(&mut self, source: usize, preferred: &str, now: Duration) -> Opening {
         self.attempts += 1;
-        let capture = self.devices.open(
-            source,
-            &self.sources[source].preferred,
-            self.attempts,
-            self.started,
-            self.events.clone(),
-        );
-        // An attempt still under way is given up for this one
-        self.sources[source].opening = Some(Opening {
+        Opening {
             attempt: self.attempts,
             since: now,
-            _capture: capture,
-        });
+            _capture: self.devices.open(
+                source,
+                preferred,
+                self.attempts,
+                self.started,
+                self.events.clone(),
+            ),
+        }
+    }
+
+    /// Start recording `source` from what the user prefers for it.
+    fn open(&mut self, source: usize, now: Duration) {
+        if source == OTHERS && self.every_output() {
+            // No device of its own: all of them, each on its track
+            self.sources[OTHERS].live = None;
+            self.sources[OTHERS].opening = None;
+            let names = self.devices.names(OTHERS);
+            self.record_outputs(&names, now);
+            return;
+        }
+        if source == OTHERS {
+            for output in &mut self.outputs {
+                output.live = None;
+                output.opening = None;
+            }
+        }
+        let preferred = self.sources[source].preferred.clone();
+        // An attempt still under way is given up for this one
+        self.sources[source].opening = Some(self.capture(source, &preferred, now));
+    }
+
+    /// Bring the outputs being recorded in line with the ones the system
+    /// has: a new one is opened, one that went away is let go of.
+    fn record_outputs(&mut self, names: &[String], now: Duration) {
+        self.sources[OTHERS].note = if names.is_empty() {
+            Some("No audio output found".into())
+        } else {
+            None
+        };
+        for name in names {
+            let index = match self.outputs.iter().position(|o| &o.name == name) {
+                Some(index) => index,
+                None => {
+                    let track = self.mixer.add_track();
+                    self.outputs.push(Output {
+                        name: name.clone(),
+                        track,
+                        live: None,
+                        opening: None,
+                        note: None,
+                        peak: 0.0,
+                        last_block: None,
+                        last_sound: None,
+                        refused: None,
+                    });
+                    self.outputs.len() - 1
+                }
+            };
+            let output = &self.outputs[index];
+            let refused = output
+                .refused
+                .is_some_and(|at| now.saturating_sub(at) < RETRY_AFTER);
+            if output.live.is_none() && output.opening.is_none() && !refused {
+                let opening = self.capture(OTHERS, name, now);
+                self.outputs[index].opening = Some(opening);
+            }
+        }
+        for output in &mut self.outputs {
+            if !names.contains(&output.name) {
+                output.live = None;
+                output.opening = None;
+            }
+        }
     }
 
     pub fn handle(&mut self, message: Message, now: Duration) {
@@ -226,20 +334,33 @@ impl Engine {
                 name,
                 rate,
             } => {
-                let state = &mut self.sources[source];
-                if state.opening.as_ref().map(|o| o.attempt) != Some(attempt) {
-                    return;
-                }
-                let opening = state.opening.take().expect("checked above");
-                // The device in use until now stops here
-                state.live = Some(Live {
+                let awaited = |o: &Option<Opening>| o.as_ref().map(|o| o.attempt) == Some(attempt);
+                let opened = name.clone();
+                let live = |opening: Opening| Live {
                     attempt,
                     name,
                     resampler: Resampler::new(rate),
                     _capture: opening._capture,
-                });
-                state.note = None;
-                state.refused = None;
+                };
+                let state = &mut self.sources[source];
+                if awaited(&state.opening) {
+                    // The device in use until now stops here
+                    state.live = state.opening.take().map(live);
+                    state.note = None;
+                    state.refused = None;
+                } else if let Some(output) = self.outputs.iter_mut().find(|o| awaited(&o.opening)) {
+                    if output.name == opened {
+                        output.live = output.opening.take().map(live);
+                        output.note = None;
+                        output.refused = None;
+                    } else {
+                        // The output left between the list and here, and the
+                        // default one opened in its place: that one has a
+                        // track of its own, it must not be recorded twice
+                        output.opening = None;
+                        output.refused = Some(now);
+                    }
+                }
             }
             Message::Failed {
                 source,
@@ -258,6 +379,16 @@ impl Engine {
                     if state.opening.is_none() {
                         self.open(source, now);
                     }
+                } else if let Some(output) = self.outputs.iter_mut().find(|o| {
+                    o.opening.as_ref().is_some_and(|x| x.attempt == attempt)
+                        || o.live.as_ref().is_some_and(|x| x.attempt == attempt)
+                }) {
+                    // One output less: the others go on. It is tried again
+                    // later if the system still lists it.
+                    output.opening = None;
+                    output.live = None;
+                    output.note = Some(message);
+                    output.refused = Some(now);
                 }
             }
             Message::Block {
@@ -266,25 +397,52 @@ impl Engine {
                 samples,
                 at,
             } => {
-                let state = &mut self.sources[source];
-                let Some(live) = state.live.as_mut().filter(|l| l.attempt == attempt) else {
-                    // From a device that was replaced, or not announced yet
-                    return;
-                };
                 // The level is that of the device, before the filter
                 let peak = samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
-                state.peak = state.peak.max(peak);
+                let state = &mut self.sources[source];
+                let (live, track) = if state.live.as_ref().is_some_and(|l| l.attempt == attempt) {
+                    state.peak = state.peak.max(peak);
+                    state.last_block = Some(at);
+                    (state.live.as_mut().expect("checked above"), source)
+                } else {
+                    let output = self
+                        .outputs
+                        .iter_mut()
+                        .find(|o| o.live.as_ref().is_some_and(|l| l.attempt == attempt));
+                    // From a device that was replaced, or not announced yet
+                    let Some(output) = output else {
+                        return;
+                    };
+                    output.peak = output.peak.max(peak);
+                    output.last_block = Some(at);
+                    if peak > SOUND {
+                        output.last_sound = Some(at);
+                    }
+                    let track = output.track;
+                    (output.live.as_mut().expect("found by it"), track)
+                };
                 self.resampled.clear();
                 live.resampler.push(&samples, &mut self.resampled);
-                state.last_block = Some(at);
-                self.mixer.tracks[source].place(&self.resampled, position_at(at.as_secs_f64()));
+                self.mixer.tracks[track].place(&self.resampled, position_at(at.as_secs_f64()));
             }
             Message::Use { source, preferred } => {
                 self.sources[source].preferred = preferred;
                 self.sources[source].refused = None;
+                self.sources[source].note = None;
+                for output in &mut self.outputs {
+                    output.refused = None;
+                }
                 self.open(source, now);
             }
+            Message::Outputs { names } => {
+                if self.every_output() {
+                    self.record_outputs(&names, now);
+                }
+            }
             Message::Wanted { source, name } => {
+                if source == OTHERS && self.every_output() {
+                    return;
+                }
                 let state = &self.sources[source];
                 let Some(name) = name else {
                     return;
@@ -314,6 +472,17 @@ impl Engine {
                 state.refused = Some(now);
             }
         }
+        for output in &mut self.outputs {
+            if output
+                .opening
+                .as_ref()
+                .is_some_and(|o| now.saturating_sub(o.since) > OPEN_TIMEOUT)
+            {
+                output.opening = None;
+                output.note = Some(format!("{} did not start", output.name));
+                output.refused = Some(now);
+            }
+        }
         let due = position_at(now.as_secs_f64()).saturating_sub(LATENESS);
         self.write_until(due)
     }
@@ -337,6 +506,7 @@ impl Engine {
             *view = SourceView {
                 preferred: state.preferred.clone(),
                 device: state.live.as_ref().map(|l| l.name.clone()),
+                open: usize::from(state.live.is_some()),
                 switching: state.opening.is_some(),
                 heard: state
                     .last_block
@@ -346,6 +516,38 @@ impl Engine {
             };
             state.peak = 0.0;
         }
+        if self.every_output() {
+            let recent = |at: Option<Duration>, within: Duration| {
+                at.is_some_and(|at| now.saturating_sub(at) < within)
+            };
+            let open = self.outputs.iter().filter(|o| o.live.is_some()).count();
+            let playing: Vec<&str> = self
+                .outputs
+                .iter()
+                .filter(|o| o.live.is_some() && recent(o.last_sound, PLAYING_WITHIN))
+                .map(|o| o.name.as_str())
+                .collect();
+            let view = &mut snapshot.sources[OTHERS];
+            view.open = open;
+            view.device = (!playing.is_empty()).then(|| playing.join(", "));
+            view.switching = open == 0 && self.outputs.iter().any(|o| o.opening.is_some());
+            view.heard = self
+                .outputs
+                .iter()
+                .any(|o| recent(o.last_block, HEARD_WITHIN));
+            view.level = self
+                .outputs
+                .iter()
+                .fold(0.0_f32, |m, o| m.max(o.peak))
+                .clamp(0.0, 1.0);
+            // Why nothing is open, when nothing is
+            if open == 0 && view.note.is_none() {
+                view.note = self.outputs.iter().find_map(|o| o.note.clone());
+            }
+            for output in &mut self.outputs {
+                output.peak = 0.0;
+            }
+        }
         snapshot
     }
 
@@ -354,6 +556,10 @@ impl Engine {
         for state in &mut self.sources {
             state.live = None;
             state.opening = None;
+        }
+        for output in &mut self.outputs {
+            output.live = None;
+            output.opening = None;
         }
         self.write_until(position_at(now.as_secs_f64()))?;
         let samples = match self.writer.take() {
@@ -520,8 +726,18 @@ fn follow_defaults(
             .map(|s| s.preferred.clone())
             .collect();
         for (source, preferred) in preferred.iter().enumerate() {
-            let name = devices.wanted(source, preferred);
-            if messages.send(Message::Wanted { source, name }).is_err() {
+            let message = if source == OTHERS && preferred == EVERY_OUTPUT {
+                // A headset switched on in the middle of the meeting joins in
+                Message::Outputs {
+                    names: devices.names(OTHERS),
+                }
+            } else {
+                Message::Wanted {
+                    source,
+                    name: devices.wanted(source, preferred),
+                }
+            };
+            if messages.send(message).is_err() {
                 return;
             }
         }
@@ -567,6 +783,10 @@ mod tests {
         fn wanted(&self, _: usize, _: &str) -> Option<String> {
             None
         }
+
+        fn names(&self, _: usize) -> Vec<String> {
+            ["Speakers", "Headphones (Poly)"].map(String::from).to_vec()
+        }
     }
 
     fn secs(seconds: f64) -> Duration {
@@ -581,6 +801,10 @@ mod tests {
     }
 
     fn rig(name: &str) -> Rig {
+        rig_with(name, [String::new(), "HiDock".to_string()])
+    }
+
+    fn rig_with(name: &str, preferred: [String; SOURCES]) -> Rig {
         let dir = std::env::temp_dir().join(format!("ohn-session-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("meeting.flac");
@@ -590,7 +814,7 @@ mod tests {
             fake.clone(),
             events,
             Instant::now(),
-            [String::new(), "HiDock".to_string()],
+            preferred,
             Some(FlacWriter::create(&path).unwrap()),
         );
         Rig {
@@ -610,6 +834,39 @@ mod tests {
                 .find(|o| o.0 == source)
                 .expect("a capture was asked for")
                 .2
+        }
+
+        /// The last capture asked for by that name
+        fn attempt_for(&self, preferred: &str) -> u64 {
+            let opened = self.fake.opened.lock().unwrap();
+            let found = opened.iter().rev().find(|o| o.1 == preferred);
+            found
+                .unwrap_or_else(|| panic!("no capture was asked for {preferred}"))
+                .2
+        }
+
+        /// The output `name` has started
+        fn output_starts(&mut self, name: &str, rate: u32, at: f64) -> u64 {
+            let attempt = self.attempt_for(name);
+            self.engine.handle(
+                Message::Opened {
+                    source: OTHERS,
+                    attempt,
+                    name: name.into(),
+                    rate,
+                },
+                secs(at),
+            );
+            attempt
+        }
+
+        fn asked_for(&self) -> Vec<String> {
+            let opened = self.fake.opened.lock().unwrap();
+            opened
+                .iter()
+                .filter(|o| o.0 == OTHERS)
+                .map(|o| o.1.clone())
+                .collect()
         }
 
         fn opens(&self, source: usize) -> usize {
@@ -916,6 +1173,260 @@ mod tests {
             Some("The device did not start")
         );
         assert_eq!(rig.closed().len(), 2, "both captures were let go of");
+    }
+
+    fn every_output(name: &str) -> Rig {
+        rig_with(name, [EVERY_OUTPUT.to_string(), String::new()])
+    }
+
+    #[test]
+    fn with_every_output_the_call_is_recorded_wherever_it_plays() {
+        let mut rig = every_output("every");
+        assert_eq!(
+            rig.asked_for(),
+            vec!["Speakers", "Headphones (Poly)"],
+            "each by its name"
+        );
+        let speakers = rig.output_starts("Speakers", 48_000, 0.1);
+        let headset = rig.output_starts("Headphones (Poly)", 48_000, 0.1);
+        let view = rig.engine.snapshot(secs(0.2));
+        assert_eq!(
+            (
+                view.sources[OTHERS].open,
+                view.sources[OTHERS].device.as_deref()
+            ),
+            (2, None)
+        );
+        assert!(view.sources[OTHERS].note.is_none());
+
+        // The call is in the headset; the loudspeakers deliver silence
+        rig.play(OTHERS, speakers, 48_000, 0.0, 0.2, 1.0);
+        rig.play(OTHERS, headset, 48_000, 0.3, 0.2, 1.0);
+        let view = rig.engine.snapshot(secs(1.2));
+        assert_eq!(
+            view.sources[OTHERS].device.as_deref(),
+            Some("Headphones (Poly)")
+        );
+        assert_eq!(view.sources[OTHERS].preferred, EVERY_OUTPUT);
+        assert!(view.sources[OTHERS].heard && (view.sources[OTHERS].level - 0.3).abs() < 0.01);
+
+        // A sound of the system in the loudspeakers: both are playing
+        rig.play(OTHERS, speakers, 48_000, 0.2, 1.2, 0.5);
+        let view = rig.engine.snapshot(secs(1.7));
+        assert_eq!(
+            view.sources[OTHERS].device.as_deref(),
+            Some("Speakers, Headphones (Poly)")
+        );
+        // Nobody speaks for a while: nothing is playing, and that is not a fault
+        rig.play(OTHERS, headset, 48_000, 0.0, 1.7, 4.0);
+        let view = rig.engine.snapshot(secs(5.7));
+        assert_eq!(
+            (
+                view.sources[OTHERS].open,
+                view.sources[OTHERS].device.as_deref()
+            ),
+            (2, None)
+        );
+        assert!(view.sources[OTHERS].note.is_none());
+        // The follower's word about the default output changes nothing here
+        rig.engine.handle(
+            Message::Wanted {
+                source: OTHERS,
+                name: Some("Speakers".into()),
+            },
+            secs(6.0),
+        );
+        assert_eq!(rig.asked_for().len(), 2);
+    }
+
+    #[test]
+    fn an_output_switched_on_during_the_meeting_joins_and_one_that_goes_is_let_go() {
+        let mut rig = every_output("join");
+        let speakers = rig.output_starts("Speakers", 48_000, 0.1);
+        let headset = rig.output_starts("Headphones (Poly)", 48_000, 0.1);
+        let names = |list: &[&str]| Message::Outputs {
+            names: list.iter().map(|n| n.to_string()).collect(),
+        };
+
+        // Same outputs: nothing is opened twice
+        rig.engine
+            .handle(names(&["Speakers", "Headphones (Poly)"]), secs(2.0));
+        assert_eq!(rig.asked_for().len(), 2);
+        // A second headset appears
+        rig.engine.handle(
+            names(&["Speakers", "Headphones (Poly)", "Earbuds"]),
+            secs(4.0),
+        );
+        assert_eq!(rig.asked_for().last().map(String::as_str), Some("Earbuds"));
+        let earbuds = rig.output_starts("Earbuds", 44_100, 4.3);
+        rig.play(OTHERS, earbuds, 44_100, 0.25, 4.3, 1.0);
+        let view = rig.engine.snapshot(secs(5.3));
+        assert_eq!(
+            (
+                view.sources[OTHERS].open,
+                view.sources[OTHERS].device.as_deref()
+            ),
+            (3, Some("Earbuds"))
+        );
+
+        // The first headset is switched off: its capture reports it, then the list no longer has it
+        rig.engine.handle(
+            Message::Failed {
+                source: OTHERS,
+                attempt: headset,
+                message: "the device is no longer available".into(),
+            },
+            secs(6.0),
+        );
+        rig.engine
+            .handle(names(&["Speakers", "Earbuds"]), secs(6.1));
+        assert!(rig.closed().contains(&headset) && !rig.closed().contains(&speakers));
+        let view = rig.engine.snapshot(secs(6.2));
+        assert_eq!(view.sources[OTHERS].open, 2);
+        assert!(
+            view.sources[OTHERS].note.is_none(),
+            "the others go on: nothing to report"
+        );
+        assert_eq!(
+            rig.asked_for().len(),
+            3,
+            "a device that left is not asked for"
+        );
+        // It comes back
+        rig.engine.handle(
+            names(&["Speakers", "Earbuds", "Headphones (Poly)"]),
+            secs(20.0),
+        );
+        assert_eq!(rig.asked_for().len(), 4);
+
+        let seconds = rig.engine.finish(secs(21.0)).unwrap();
+        assert!((seconds - 21.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn going_from_every_output_to_one_and_back() {
+        let mut rig = every_output("modes");
+        let speakers = rig.output_starts("Speakers", 48_000, 0.1);
+        let headset = rig.output_starts("Headphones (Poly)", 48_000, 0.1);
+
+        rig.engine.handle(
+            Message::Use {
+                source: OTHERS,
+                preferred: "Headphones (Poly)".into(),
+            },
+            secs(1.0),
+        );
+        assert!(rig.closed().contains(&speakers) && rig.closed().contains(&headset));
+        let only = rig.output_starts("Headphones (Poly)", 48_000, 1.2);
+        rig.play(OTHERS, only, 48_000, 0.3, 1.2, 0.5);
+        let view = rig.engine.snapshot(secs(1.7));
+        assert_eq!(
+            (
+                view.sources[OTHERS].open,
+                view.sources[OTHERS].device.as_deref()
+            ),
+            (1, Some("Headphones (Poly)"))
+        );
+        // The list of the system is of no interest with one device chosen
+        rig.engine.handle(
+            Message::Outputs {
+                names: vec!["Speakers".into(), "Headphones (Poly)".into()],
+            },
+            secs(2.0),
+        );
+        assert_eq!(rig.asked_for().len(), 3);
+
+        rig.engine.handle(
+            Message::Use {
+                source: OTHERS,
+                preferred: EVERY_OUTPUT.into(),
+            },
+            secs(3.0),
+        );
+        assert!(rig.closed().contains(&only));
+        assert_eq!(rig.asked_for()[3..], ["Speakers", "Headphones (Poly)"]);
+        rig.output_starts("Speakers", 48_000, 3.2);
+        rig.output_starts("Headphones (Poly)", 48_000, 3.2);
+        assert_eq!(rig.engine.snapshot(secs(3.3)).sources[OTHERS].open, 2);
+    }
+
+    #[test]
+    fn an_output_that_left_before_it_opened_is_not_replaced_by_the_default_one() {
+        let mut rig = every_output("left");
+        let speakers = rig.output_starts("Speakers", 48_000, 0.1);
+        // The headset was switched off right after it was listed: asked for
+        // by its name, the system opened its default output instead
+        let stray = rig.attempt_for("Headphones (Poly)");
+        rig.engine.handle(
+            Message::Opened {
+                source: OTHERS,
+                attempt: stray,
+                name: "Speakers".into(),
+                rate: 48_000,
+            },
+            secs(0.2),
+        );
+        assert!(rig.closed().contains(&stray) && !rig.closed().contains(&speakers));
+        // What it would have delivered is the same sound a second time
+        rig.play(OTHERS, speakers, 48_000, 0.3, 0.2, 1.0);
+        rig.play(OTHERS, stray, 48_000, 0.3, 0.2, 1.0);
+        let view = rig.engine.snapshot(secs(1.2));
+        assert_eq!(
+            (
+                view.sources[OTHERS].open,
+                view.sources[OTHERS].device.as_deref()
+            ),
+            (1, Some("Speakers"))
+        );
+        assert!((view.sources[OTHERS].level - 0.3).abs() < 0.01);
+        assert!(view.sources[OTHERS].note.is_none());
+    }
+
+    #[test]
+    fn an_output_that_cannot_be_opened_does_not_stop_the_others() {
+        let mut rig = every_output("partial");
+        rig.output_starts("Speakers", 48_000, 0.1);
+        let attempt = rig.attempt_for("Headphones (Poly)");
+        rig.engine.handle(
+            Message::Failed {
+                source: OTHERS,
+                attempt,
+                message: "Headphones (Poly): the device is in use".into(),
+            },
+            secs(0.2),
+        );
+        let view = rig.engine.snapshot(secs(0.3));
+        assert_eq!(view.sources[OTHERS].open, 1);
+        assert!(view.sources[OTHERS].note.is_none());
+        let again = || Message::Outputs {
+            names: vec!["Speakers".into(), "Headphones (Poly)".into()],
+        };
+        // Not asked again every two seconds, but again after a while
+        rig.engine.handle(again(), secs(2.0));
+        rig.engine.handle(again(), secs(4.0));
+        assert_eq!(rig.asked_for().len(), 2);
+        rig.engine.handle(again(), secs(11.0));
+        assert_eq!(rig.asked_for().len(), 3);
+
+        // No output at all can be opened: the reason is shown
+        let mut rig = every_output("none");
+        for name in ["Speakers", "Headphones (Poly)"] {
+            let attempt = rig.attempt_for(name);
+            rig.engine.handle(
+                Message::Failed {
+                    source: OTHERS,
+                    attempt,
+                    message: format!("{name}: access denied"),
+                },
+                secs(0.2),
+            );
+        }
+        let view = rig.engine.snapshot(secs(0.3));
+        assert_eq!(view.sources[OTHERS].open, 0);
+        assert_eq!(
+            view.sources[OTHERS].note.as_deref(),
+            Some("Speakers: access denied")
+        );
     }
 
     #[test]

@@ -3,7 +3,8 @@
 //! loopback of a computer, the other is a microphone that gets swapped for a
 //! headset in the middle. The file is then decoded with ffmpeg (when it is
 //! installed; skipped otherwise) to check that what was heard is where it
-//! was heard.
+//! was heard. A second recording listens to every output at once, with the
+//! call in the one that is not the default.
 //!
 //!     cargo test --test meeting_recording -- --nocapture
 
@@ -12,7 +13,9 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use openhinotes_dictation::meeting::session::{Devices, Message, Session, ME, OTHERS};
+use openhinotes_dictation::meeting::session::{
+    Devices, Message, Session, EVERY_OUTPUT, ME, OTHERS,
+};
 
 /// What a fake device delivers: `hz` at `rate`, silent between `quiet`.
 struct Voice {
@@ -23,10 +26,27 @@ struct Voice {
     quiet: Option<(f32, f32)>,
 }
 
-struct Fake;
+/// The outputs the "system" has.
+struct Fake(&'static [&'static str]);
 
 fn voice(source: usize, preferred: &str) -> Voice {
     match (source, preferred) {
+        // Where the meeting application plays the call
+        (OTHERS, "Headphones") => Voice {
+            name: "Headphones",
+            rate: 44_100,
+            hz: 700.0,
+            level: 0.25,
+            quiet: None,
+        },
+        // The default output, which stays open and delivers silence
+        (OTHERS, "Loudspeakers") => Voice {
+            name: "Loudspeakers",
+            rate: 48_000,
+            hz: 440.0,
+            level: 0.0,
+            quiet: None,
+        },
         (OTHERS, _) => Voice {
             name: "Speakers",
             rate: 48_000,
@@ -105,7 +125,13 @@ impl Devices for Fake {
     fn wanted(&self, _: usize, _: &str) -> Option<String> {
         None
     }
+
+    fn names(&self, _: usize) -> Vec<String> {
+        self.0.iter().map(|name| name.to_string()).collect()
+    }
 }
+
+const USUAL: Fake = Fake(&["Speakers", "Headphones"]);
 
 /// Level of `hz` in a stretch of 16 kHz samples.
 fn level_at(samples: &[i16], hz: f32) -> f32 {
@@ -147,7 +173,7 @@ fn a_meeting_with_a_quiet_spell_and_a_change_of_microphone() {
     let path = dir.join("Meeting-test.flac");
 
     let began = Instant::now();
-    let session = Session::start(Arc::new(Fake), Default::default(), Some(path.clone())).unwrap();
+    let session = Session::start(Arc::new(USUAL), Default::default(), Some(path.clone())).unwrap();
 
     std::thread::sleep(Duration::from_millis(700));
     let view = session.snapshot();
@@ -158,8 +184,9 @@ fn a_meeting_with_a_quiet_spell_and_a_change_of_microphone() {
     );
     assert!(view.sources[OTHERS].heard && view.sources[ME].heard);
 
-    // In the quiet second: the output is silent, which is not a fault
-    std::thread::sleep(Duration::from_millis(900));
+    // In the quiet second: the output is silent, which is not a fault. Well
+    // inside it: what is read here is up to a tenth of a second old.
+    std::thread::sleep(Duration::from_millis(1_100));
     let view = session.snapshot();
     assert!(!view.sources[OTHERS].heard && view.sources[OTHERS].note.is_none());
     assert!(view.sources[OTHERS].level < 0.01 && view.sources[ME].level > 0.1);
@@ -246,7 +273,7 @@ fn a_meeting_with_a_quiet_spell_and_a_change_of_microphone() {
 
 #[test]
 fn a_level_test_opens_the_devices_and_leaves_no_file() {
-    let session = Session::start(Arc::new(Fake), Default::default(), None).unwrap();
+    let session = Session::start(Arc::new(USUAL), Default::default(), None).unwrap();
     std::thread::sleep(Duration::from_millis(500));
     let view = session.snapshot();
     assert!(
@@ -261,4 +288,50 @@ fn a_level_test_opens_the_devices_and_leaves_no_file() {
     );
     let finished = session.stop().unwrap();
     assert_eq!(finished.path, None);
+}
+
+#[test]
+fn with_every_output_the_call_is_recorded_from_the_output_that_plays_it() {
+    let dir = std::env::temp_dir().join(format!("ohn-meeting-every-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Meeting-test.flac");
+
+    // The default output is silent: the call is in the headphones
+    let devices = Fake(&["Loudspeakers", "Headphones"]);
+    let preferred = [EVERY_OUTPUT.to_string(), String::new()];
+    let session = Session::start(Arc::new(devices), preferred, Some(path.clone())).unwrap();
+
+    std::thread::sleep(Duration::from_millis(900));
+    let view = session.snapshot();
+    assert_eq!(view.sources[OTHERS].preferred, EVERY_OUTPUT);
+    assert_eq!(view.sources[OTHERS].open, 2, "both outputs are listened to");
+    assert_eq!(
+        view.sources[OTHERS].device.as_deref(),
+        Some("Headphones"),
+        "the one that plays is named"
+    );
+    assert!(view.sources[OTHERS].note.is_none());
+    assert!((view.sources[OTHERS].level - 0.25).abs() < 0.03);
+    assert_eq!(
+        view.sources[ME].device.as_deref(),
+        Some("Microphone (fake)")
+    );
+
+    std::thread::sleep(Duration::from_millis(900));
+    let finished = session.stop().unwrap();
+    let Some(samples) = decode(&path) else {
+        eprintln!("ffmpeg is not installed: the content of the file was not checked");
+        return;
+    };
+    let part = |from: f64, to: f64| &samples[(from * 16_000.0) as usize..(to * 16_000.0) as usize];
+    let call = level_at(part(0.5, 1.5), 700.0);
+    let voice = level_at(part(0.5, 1.5), 1_000.0);
+    println!(
+        "{:.2} s recorded; the call at 700 Hz: {call:.3}, the microphone at 1000 Hz: {voice:.3}",
+        finished.seconds
+    );
+    // Once each: an output that plays nothing adds nothing, and none is doubled
+    assert!((call - 0.25).abs() < 0.03, "{call}");
+    assert!((voice - 0.2).abs() < 0.03, "{voice}");
+    assert!(level_at(part(0.5, 1.5), 440.0) < 0.01);
 }

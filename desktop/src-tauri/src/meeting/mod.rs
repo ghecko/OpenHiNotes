@@ -9,7 +9,7 @@
 //! A recording is first a file on this computer (in the app's folder, under
 //! `meetings`). It is sent when the recording ends and removed once the
 //! server has it; if the server cannot be reached it stays there, listed in
-//! the meeting window, until it has been sent or deleted by hand.
+//! the Meeting tab of the window, until it has been sent or deleted by hand.
 
 pub mod capture;
 pub mod flac;
@@ -26,7 +26,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::api::{ApiClient, SCOPE_RECORD};
 use crate::controller::Controller;
-use crate::{diag, tray};
+use crate::{diag, hotkey, tray};
 use capture::SystemDevices;
 use session::{Devices, Session, Snapshot, SourceView, ME, OTHERS, SOURCES};
 
@@ -51,12 +51,12 @@ pub struct Waiting {
     pub error: Option<String>,
 }
 
-/// What the meeting window and the tray show.
+/// What the Meeting tab, the small window and the tray show.
 #[derive(Debug, Clone, Serialize)]
 pub struct MeetingStatus {
     pub recording: bool,
     /// The devices are open and the levels live: a recording, or the level
-    /// test that runs while the window is open
+    /// test that runs while the Meeting tab is on show
     pub listening: bool,
     pub seconds: f64,
     pub sources: [SourceView; SOURCES],
@@ -73,14 +73,19 @@ pub struct MeetingStatus {
     pub sending: Option<String>,
     pub message: Option<String>,
     pub is_error: bool,
+    /// The shortcut that starts and stops a recording; empty = none
+    pub hotkey: String,
+    /// False when another application owns that shortcut
+    pub hotkey_active: bool,
 }
 
 struct Inner {
     dir: PathBuf,
     recording: Option<Session>,
-    /// Levels only, while the window is open and nothing is recorded
+    /// Levels only, while the Meeting tab is on show and nothing is recorded
     test: Option<Session>,
-    window_open: bool,
+    /// The Meeting tab is on show: its levels are wanted
+    watched: bool,
     waiting: Vec<Waiting>,
     sending: Option<String>,
     message: Option<String>,
@@ -162,7 +167,7 @@ impl Meetings {
                 dir,
                 recording: None,
                 test: None,
-                window_open: false,
+                watched: false,
                 waiting,
                 sending: None,
                 message: None,
@@ -222,10 +227,12 @@ pub fn status(app: &AppHandle) -> MeetingStatus {
         sending: inner.sending.clone(),
         message: inner.message.clone(),
         is_error: inner.is_error,
+        hotkey_active: controller.hotkeys_active()[hotkey::MEETING],
+        hotkey: settings.meeting_hotkey,
     }
 }
 
-/// Tell the window and the tray what the state is.
+/// Tell the windows and the tray what the state is.
 pub fn publish(app: &AppHandle) {
     let status = status(app);
     tray::refresh_meeting(app, status.recording);
@@ -273,7 +280,8 @@ fn keep_refreshing(app: &AppHandle) {
     });
 }
 
-/// The tray entry and the button of the window.
+/// The button of the small window, the shortcut, the tray entry and the
+/// button of the Meeting tab.
 pub fn toggle(app: &AppHandle) {
     if meetings(app).is_recording() {
         stop(app);
@@ -285,7 +293,7 @@ pub fn toggle(app: &AppHandle) {
 pub fn start(app: &AppHandle) {
     let state = meetings(app);
     let preferred = preferred(app);
-    {
+    let started = {
         let mut inner = state.inner.lock().unwrap();
         if inner.recording.is_some() {
             return;
@@ -310,6 +318,12 @@ pub fn start(app: &AppHandle) {
                 inner.note(error, true);
             }
         }
+        inner.recording.is_some()
+    };
+    if started {
+        // A recording that runs is on screen, however it was started: the
+        // small window shows the time and the levels, and stops it in a click
+        tray::show_widget(app);
     }
     publish(app);
     keep_refreshing(app);
@@ -355,13 +369,14 @@ pub fn stop(app: &AppHandle) {
     });
 }
 
-/// Start the level test when the window is open and nothing is recorded.
+/// Start the level test when the Meeting tab is on show and nothing is
+/// recorded.
 fn listen_if_wanted(app: &AppHandle) {
     let state = meetings(app);
     let preferred = preferred(app);
     {
         let mut inner = state.inner.lock().unwrap();
-        if !inner.window_open || inner.recording.is_some() || inner.test.is_some() {
+        if !inner.watched || inner.recording.is_some() || inner.test.is_some() {
             return;
         }
         match Session::start(state.devices.clone(), preferred, None) {
@@ -372,22 +387,43 @@ fn listen_if_wanted(app: &AppHandle) {
     keep_refreshing(app);
 }
 
-/// The meeting window was opened or closed.
-pub fn window_open(app: &AppHandle, open: bool) {
+/// The Meeting tab came on show, or went away (another tab, the window
+/// closed or minimised).
+pub fn watch(app: &AppHandle, watched: bool) {
     {
         let state = meetings(app);
         let mut inner = state.inner.lock().unwrap();
-        inner.window_open = open;
-        if !open {
+        if inner.watched == watched {
+            return;
+        }
+        inner.watched = watched;
+        if !watched {
             // Nobody looks at the levels: the microphone is let go of
             inner.test = None;
         }
     }
-    if open {
+    if watched {
         listen_if_wanted(app);
         check_key(app);
     }
     publish(app);
+}
+
+/// Change the shortcut that starts and stops a recording. Empty: none.
+/// Nothing changes when the combination cannot be had.
+pub fn set_hotkey(app: &AppHandle, text: &str) -> Result<(), String> {
+    let controller = app.state::<Controller>();
+    let previous = controller.settings();
+    let mut settings = previous.clone();
+    settings.meeting_hotkey = text.trim().to_string();
+    hotkey::apply(app, &previous, &settings)?;
+    let wanted = settings.meeting_hotkey.clone();
+    if let Err(error) = controller.update_settings(|s| s.meeting_hotkey = wanted) {
+        let _ = hotkey::apply(app, &settings, &previous);
+        return Err(error);
+    }
+    publish(app);
+    Ok(())
 }
 
 /// Ask the server what the saved key may do, so that a key made for
