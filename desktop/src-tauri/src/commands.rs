@@ -12,7 +12,7 @@ use crate::controller::{self, Controller, Phase, Status};
 use crate::meeting::capture::DeviceInfo;
 use crate::meeting::session::{ME, OTHERS};
 use crate::meeting::{self, MeetingStatus};
-use crate::{badge, hotkey, inject, tray};
+use crate::{badge, hotkey, inject, tray, widget};
 
 #[tauri::command]
 pub fn get_status(controller: State<'_, Controller>) -> Status {
@@ -107,12 +107,28 @@ pub fn move_widget(window: WebviewWindow, dx: f64, dy: f64) -> Result<(), String
     window.set_position(moved).map_err(|e| e.to_string())
 }
 
-/// The drag ended: remember where the window is now.
+/// The drag ended: remember where the window is now. Answers with the end
+/// of the bar the microphone is at from here on (a bubble opens towards the
+/// middle of the screen).
 #[tauri::command]
-pub fn widget_moved(window: WebviewWindow, controller: State<'_, Controller>) {
-    if let Ok(position) = window.outer_position() {
-        controller.set_widget_position((position.x, position.y));
-    }
+pub fn widget_moved(
+    app: AppHandle,
+    window: WebviewWindow,
+    _controller: State<'_, Controller>,
+) -> widget::Side {
+    widget::moved(&app, &window)
+}
+
+/// The page of the small window wants its bubble folded, or open as the
+/// bar. Answers with the shape the window has now: always the bar when the
+/// small window is not set to be a bubble.
+#[tauri::command]
+pub fn widget_fold(
+    app: AppHandle,
+    _controller: State<'_, Controller>,
+    folded: bool,
+) -> widget::Shape {
+    widget::fold(&app, folded)
 }
 
 /// What the Settings form shows.
@@ -208,6 +224,8 @@ pub fn save_settings(app: AppHandle, form: SettingsForm) -> Result<SettingsView,
         })?;
     }
 
+    // A bar, a bubble, or nothing until the mouse is over the tray icon
+    widget::restyle(&app, previous.widget_style);
     controller::publish(&app);
     // The Meeting tab shows whether a server and a key are set
     meeting::publish(&app);

@@ -26,17 +26,89 @@ button {
 
 /* ── The small window ─────────────────────────────────────────────── */
 
+/* The window itself is see-through: the bar, or the bubble it folds into,
+   is drawn in it. */
 body.widget {
   height: 100vh;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text-on-navy);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.widget .shell {
+  height: 100%;
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 0 8px 0 10px;
   overflow: hidden;
   background: var(--navy);
-  color: var(--text-on-navy);
-  user-select: none;
-  -webkit-user-select: none;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  transition: opacity 0.07s linear;
+}
+
+/* The window is changing size and place: nothing is drawn in between, so
+   that the microphone is never seen where it is not */
+.widget.morphing .shell {
+  opacity: 0;
+}
+
+/* On the right half of the screen the bubble is the right end of the bar:
+   the bar is laid out the other way round, and opens towards the middle */
+[data-side='right'] .shell {
+  flex-direction: row-reverse;
+  padding: 0 10px 0 8px;
+}
+
+[data-side='right'] #grip {
+  text-align: right;
+}
+
+/* Folded into a bubble: the microphone alone, on a disc of the bar's colour */
+[data-folded='true'] .shell {
+  justify-content: center;
+  gap: 0;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+}
+
+[data-folded='true'] .shell > :not(#mic) {
+  display: none;
+}
+
+[data-folded='true'] #mic {
+  outline: 4px solid var(--navy);
+}
+
+/* A ring around the bubble for what the bar would say: something to read
+   (amber), a meeting being recorded (red) */
+[data-folded='true'] #mic::before {
+  content: '';
+  position: absolute;
+  inset: -8px;
+  border: 2.5px solid transparent;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+[data-folded='true'][data-view='error'] #mic::before,
+[data-folded='true'][data-unsent='true'] #mic::before {
+  border-color: var(--amber);
+}
+
+[data-folded='true'][data-meeting='recording'] #mic::before {
+  border-color: var(--red);
+  animation: ring 1.6s ease-in-out infinite;
+}
+
+@keyframes ring {
+  50% {
+    opacity: 0.45;
+  }
 }
 
 #mic {
@@ -146,6 +218,11 @@ body.widget {
 
 #meet:active {
   transform: scale(0.96);
+}
+
+[data-side='right'] #meet {
+  margin-left: 0;
+  margin-right: -2px;
 }
 
 #meet::after {
@@ -348,6 +425,11 @@ button.small {
 /* The small buttons sit closer to each other than to the text */
 button.small:not([hidden]) + button.small {
   margin-left: -6px;
+}
+
+[data-side='right'] button.small:not([hidden]) + button.small {
+  margin-left: 0;
+  margin-right: -6px;
 }
 
 button.small[hidden] {

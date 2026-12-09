@@ -26,7 +26,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::api::{ApiClient, SCOPE_RECORD};
 use crate::controller::Controller;
-use crate::{diag, hotkey, tray};
+use crate::{diag, hotkey, tray, widget};
 use capture::SystemDevices;
 use session::{Devices, Session, Snapshot, SourceView, ME, OTHERS, SOURCES};
 
@@ -321,9 +321,9 @@ pub fn start(app: &AppHandle) {
         inner.recording.is_some()
     };
     if started {
-        // A recording that runs is on screen, however it was started: the
+        // A recording that starts is on screen, however it was started: the
         // small window shows the time and the levels, and stops it in a click
-        tray::show_widget(app);
+        widget::on_screen(app);
     }
     publish(app);
     keep_refreshing(app);
@@ -335,6 +335,7 @@ pub fn stop(app: &AppHandle) {
         return;
     };
     publish(app);
+    widget::news(app);
     let app = app.clone();
     // Finishing the file waits for the recording thread: not on the UI thread
     tauri::async_runtime::spawn_blocking(move || {
@@ -365,6 +366,7 @@ pub fn stop(app: &AppHandle) {
         }
         listen_if_wanted(&app);
         publish(&app);
+        widget::news(&app);
         send_next(&app);
     });
 }
@@ -544,6 +546,7 @@ pub fn send_next(app: &AppHandle) {
             }
         }
         publish(&app);
+        widget::news(&app);
         send_next(&app);
     });
 }

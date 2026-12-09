@@ -232,6 +232,19 @@
       <div class="panel" id="panel-app" role="tabpanel" aria-labelledby="tab-app" hidden>
         <section>
           <h2>App</h2>
+          <label id="widget-style-title">The small window</label>
+          <fieldset aria-labelledby="widget-style-title">
+            <label class="choice"><input type="radio" name="widget-style" value="bar" /> Stays on screen, as a bar</label>
+            <label class="choice"><input type="radio" name="widget-style" value="bubble" /> Stays on screen as a bubble, and opens when the mouse is over it</label>
+            <label class="choice"><input type="radio" name="widget-style" value="hover" /> Stays hidden, and comes up when the mouse is over the tray icon</label>
+          </fieldset>
+          <p class="hint">
+            The bubble is the microphone alone. It opens into the bar under the mouse and while there is something to
+            read (a dictation in progress, its text, an error), and folds back a moment after the mouse has left; a
+            ring around it says that a meeting is being recorded. Hidden, the bar comes up next to the tray icon and
+            goes away once the mouse has left both: the tray icon then says what the app is doing (keep it on the
+            taskbar, not among the hidden icons).
+          </p>
           <fieldset>
             <label class="choice"><input type="radio" name="tray-click" value="widget" /> Clicking the tray icon shows or hides the small window</label>
             <label class="choice"><input type="radio" name="tray-click" value="dictate" /> Clicking the tray icon starts or stops a dictation</label>

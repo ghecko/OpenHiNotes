@@ -79,6 +79,11 @@ function setUnsaved(value) {
   renderFooter();
 }
 
+/** Hidden until the mouse is over the tray icon, the small window is not shown at startup either. */
+function renderWidgetChoices() {
+  fields.showAtStartup.disabled = radio('widget-style') === 'hover';
+}
+
 function show(view) {
   const s = view.settings;
   fields.serverUrl.value = s.server_url;
@@ -105,9 +110,11 @@ function show(view) {
   fields.secondSend.checked = s.second_send;
   setRadio('hotkey-mode', s.hotkey_mode);
   setRadio('output', s.output);
+  setRadio('widget-style', s.widget_style);
   setRadio('tray-click', s.tray_click);
   fields.trailingSpace.checked = s.trailing_space;
   fields.showAtStartup.checked = s.show_at_startup;
+  renderWidgetChoices();
   fields.pointerBadge.checked = s.pointer_badge;
   fields.pointerBadgePosition.value = s.pointer_badge_position;
   fields.pointerBadgeSize.value = s.pointer_badge_size;
@@ -134,6 +141,7 @@ function collect() {
       correct_hotkey: hotkeys.correct,
       erase_hotkey: hotkeys.erase,
       output: radio('output') || 'type',
+      widget_style: radio('widget-style') || 'bar',
       tray_click: radio('tray-click') || 'widget',
       max_seconds: Number(fields.maxSeconds.value) || 300,
       trailing_space: fields.trailingSpace.checked,
@@ -253,6 +261,9 @@ for (const panel of ['panel-dictation', 'panel-server', 'panel-app']) {
 }
 document.addEventListener('tab', renderFooter);
 
+for (const choice of document.querySelectorAll('input[name="widget-style"]')) {
+  choice.addEventListener('change', renderWidgetChoices);
+}
 $('close').addEventListener('click', () => invoke('close_settings'));
 fields.microphone.addEventListener('focus', loadMicrophones);
 

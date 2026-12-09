@@ -32,7 +32,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::api::{self, ApiClient, ApiError};
 use crate::audio::Recorder;
-use crate::config::{self, Correction, OutputMode, Settings, Trigger, SHORTCUTS};
+use crate::config::{self, Correction, OutputMode, Settings, Trigger, WidgetStyle, SHORTCUTS};
 use crate::focus::WindowId;
 use crate::history::History;
 use crate::inject::{self, Delivery};
@@ -105,6 +105,8 @@ pub struct Status {
     pub correction_error: Option<String>,
     /// A recording was sent but its text never came back: it can be sent again
     pub can_retry: bool,
+    /// How the small window stays out of the way (settings)
+    pub widget_style: WidgetStyle,
 }
 
 /// Sent several times a second while recording.
@@ -231,6 +233,7 @@ impl Inner {
             corrected: self.corrected,
             correction_error: self.correction_error.clone(),
             can_retry: self.pending.is_some(),
+            widget_style: self.settings.widget_style,
         }
     }
 

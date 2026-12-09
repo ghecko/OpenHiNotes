@@ -3,6 +3,10 @@
 // and no dictation has anything to show, the two lines are the meeting's: its
 // time and the level of each side.
 // It never takes the keyboard focus, so everything here is mouse only.
+//
+// Set to be a bubble (settings), the window is only the microphone until the
+// mouse is over it or there is something to read, and folds back a moment
+// after the mouse has left.
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -53,6 +57,23 @@ let meetingSaid = '';
 let meetingTimer = null;
 let lastMeetClick = 0;
 
+/** The mouse has to stay this long on the bubble before it opens: a pointer that only passes does not open it */
+const OPEN_AFTER = 120;
+/** How long the bar stays open once the mouse has left it */
+const FOLD_AFTER = 800;
+/** How long it opens by itself when a meeting recording starts or stops */
+const NEWS_MS = 4000;
+/** The window is the bubble now */
+let folded = false;
+/** The style the window was last shaped for: null until the app has answered once */
+let shapedFor = null;
+let morphing = false;
+let hovering = false;
+let hoverSince = 0;
+/** There is something to read until then: the bar stays open */
+let freshUntil = 0;
+let settleTimer = null;
+
 function clock(seconds) {
   const whole = Math.floor(seconds);
   const pad = (n) => String(n).padStart(2, '0');
@@ -70,6 +91,83 @@ function setLine(element, text, tooltip) {
 
 function setMark(name, value) {
   if (body.dataset[name] !== value) body.dataset[name] = value;
+}
+
+/** How the window stays out of the way: 'bar', 'bubble' or 'hover'. */
+function style() {
+  return (status && status.widget_style) || 'bar';
+}
+
+/** Whether the bubble has a reason to be open as the bar. */
+function wantsOpen() {
+  const now = Date.now();
+  if (drag) return true;
+  if (hovering && now - hoverSince >= OPEN_AFTER) return true;
+  // A dictation shows its time and its level; with no server yet there is something to do
+  if (status.phase !== 'idle' || !status.configured) return true;
+  if (meeting && meeting.sending) return true;
+  return now < freshUntil;
+}
+
+const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+
+/** Give the window the shape it should have now: the bubble, or the bar. */
+async function morph() {
+  if (morphing || !status) return;
+  morphing = true;
+  try {
+    for (;;) {
+      const target = style() === 'bubble' && !wantsOpen();
+      if (target === folded && shapedFor === style()) break;
+      // On the right the window moves as it changes size: its content is
+      // put away for that instant. On the left it only gets wider or narrower.
+      const moves = shapedFor === null || body.dataset.side === 'right';
+      if (moves) {
+        body.classList.add('morphing');
+        await pause(70);
+      }
+      let shape;
+      try {
+        shape = await invoke('widget_fold', { folded: target });
+      } catch {
+        // Asked before the app has finished starting: the state that arrives next tries again
+        break;
+      }
+      if (!shape) break;
+      folded = shape.folded;
+      shapedFor = style();
+      setMark('folded', String(folded));
+      setMark('side', shape.side);
+      if (moves) {
+        await nextFrame();
+        await nextFrame();
+        body.classList.remove('morphing');
+      }
+      if (folded !== target) break;
+    }
+  } finally {
+    body.classList.remove('morphing');
+    morphing = false;
+  }
+}
+
+/** Something that decides between bubble and bar changed: look again now, and when what keeps the bar open runs out. */
+function settle() {
+  clearTimeout(settleTimer);
+  if (!status) return;
+  if (style() === 'bubble') {
+    const now = Date.now();
+    const later = [freshUntil, hovering ? hoverSince + OPEN_AFTER : 0].filter((time) => time > now);
+    if (later.length) settleTimer = setTimeout(settle, Math.min(...later) - now + 10);
+  }
+  morph();
+}
+
+/** There is something to read: the bar stays open for it. */
+function fresh(milliseconds) {
+  freshUntil = Math.max(freshUntil, Date.now() + milliseconds);
+  settle();
 }
 
 const RETRY_HINT = 'Kept: click to send it again';
@@ -193,6 +291,7 @@ function renderMeet() {
 }
 
 function onMeeting(next) {
+  const before = meeting;
   meeting = next;
   renderMeet();
   const said = meeting.message || '';
@@ -206,8 +305,13 @@ function onMeeting(next) {
         if (resting) renderRest();
       }, RESULT_MS);
     }
+    if (meetingNote) fresh(meetingNote.isError ? RESULT_MS * 2 : RESULT_MS);
   }
   if (status && resting) renderRest();
+  // A recording that starts or stops is worth a look, a sending that ends lets the bubble fold
+  const changed = !before || before.recording !== meeting.recording || before.sending !== meeting.sending;
+  if (before && before.recording !== meeting.recording) fresh(NEWS_MS);
+  else if (changed) settle();
 }
 
 function render(previous) {
@@ -228,7 +332,8 @@ function render(previous) {
   }
   // Only while the last dictation is still where its words can be replaced
   fix.hidden = !status.correctable;
-  if (!previous || previous.result !== status.result) resultOver = false;
+  const isNew = !previous || previous.result !== status.result;
+  if (isNew) resultOver = false;
 
   if (status.phase === 'recording') {
     // "Recording" only shows once the microphone really delivers audio
@@ -262,6 +367,7 @@ function render(previous) {
     setLine(title, status.message, status.message);
     setLine(detail, status.can_retry ? RETRY_HINT : '');
     if (meeting?.recording) restAfter(RESULT_MS * 2);
+    if (isNew) fresh(RESULT_MS * 2);
     return;
   }
   if (resultOver) {
@@ -278,6 +384,7 @@ function render(previous) {
     setLine(title, `${label}${enterMark()}`, status.correction_error || '');
     setLine(detail, status.last_text || '', 'Click to copy this text again');
     restAfter(RESULT_MS);
+    if (isNew) fresh(RESULT_MS);
     return;
   }
   if (status.message) {
@@ -287,6 +394,7 @@ function render(previous) {
     setLine(title, head, status.message);
     setLine(detail, status.can_retry ? RETRY_HINT : rest.join(': ') || status.hotkey || '', status.message);
     restAfter(RESULT_MS);
+    if (isNew) fresh(RESULT_MS);
     return;
   }
   renderRest();
@@ -356,12 +464,23 @@ function endDrag(event) {
   drag = null;
   body.classList.remove('dragging');
   if (grip.hasPointerCapture(event.pointerId)) grip.releasePointerCapture(event.pointerId);
+  // The pointer is on the bar: a bubble does not fold under it
+  hovering = true;
+  hoverSince = Date.now() - OPEN_AFTER;
   if (wasClick) {
     onGripClick();
     return;
   }
-  const settle = dx || dy ? invoke('move_widget', { dx, dy }) : Promise.resolve();
-  settle.finally(() => invoke('widget_moved'));
+  const lastMove = dx || dy ? invoke('move_widget', { dx, dy }) : Promise.resolve();
+  lastMove
+    .catch(() => {})
+    .then(() => invoke('widget_moved'))
+    .then((side) => {
+      // A bubble dragged across the middle of the screen opens the other way
+      if (side) setMark('side', side);
+    })
+    .catch(() => {})
+    .finally(settle);
 }
 
 grip.addEventListener('pointerup', endDrag);
@@ -396,10 +515,29 @@ function onGripClick() {
 // A right click would open the browser's own menu
 window.addEventListener('contextmenu', (event) => event.preventDefault());
 
+// Where the mouse is decides when a bubble opens and folds: the window never
+// has the keyboard focus, so there is no focus to lose
+function mouseIsOver() {
+  if (hovering) return;
+  hovering = true;
+  hoverSince = Date.now();
+  settle();
+}
+document.documentElement.addEventListener('mouseenter', mouseIsOver);
+document.documentElement.addEventListener('mousemove', mouseIsOver);
+document.documentElement.addEventListener('mouseleave', () => {
+  hovering = false;
+  // Time to come back, before the bar folds. A bubble the pointer only
+  // passed over stays a bubble.
+  if (folded) settle();
+  else fresh(FOLD_AFTER);
+});
+
 listen('status', (event) => {
   const previous = status;
   status = event.payload;
   render(previous);
+  settle();
 });
 listen('level', (event) => onLevel(event.payload));
 listen('meeting', (event) => onMeeting(event.payload));
@@ -420,6 +558,7 @@ ask('get_status', (current) => {
   if (status) return;
   status = current;
   render();
+  settle();
 });
 ask('meeting_status', (current) => {
   if (!meeting) onMeeting(current);

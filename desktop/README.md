@@ -20,9 +20,10 @@ It needs an OpenHiNotes server with API keys enabled, see
 own, set at the bottom of the Meeting tab; or the tray menu; or the button of
 the Meeting tab. While a meeting is recorded that button is red, the small
 window shows the elapsed time and a level for each side ("Others", "You"),
-and the tray icon is red. The small window comes up by itself when a
-recording starts, so that a recording never runs without being on screen; it
-can be hidden again. A dictation still works in the middle of a meeting.
+and the tray icon shows two people on red. The small window comes up by
+itself when a recording starts, so that a recording never starts without
+being on screen; it can be hidden again. A dictation still works in the
+middle of a meeting.
 
 Two things are recorded:
 
@@ -209,7 +210,10 @@ The small window stays above other windows and never takes the keyboard focus,
 so clicking it does not move your cursor out of the application you are in.
 Wait for "Recording" before speaking: a microphone takes a moment to start.
 
-The tray icon is dark when idle, red while recording, amber while transcribing.
+The tray icon says what the app is doing. A microphone is a dictation: dark
+when idle, red while recording, amber while transcribing. Two people on red
+are a meeting being recorded; a dictation in the middle of one keeps its
+microphone and gains a recording dot in the corner.
 A small mark against the mouse pointer shows the same thing where you are
 looking: a red dot that moves with your voice while recording, a spinner
 while the text is on its way, an exclamation mark for a few seconds when a
@@ -264,10 +268,27 @@ One window, four tabs. **Meeting** is described under
 - **Text**: typed as keystrokes (default), pasted with Ctrl+V, or only copied.
   Line breaks become spaces, so a dictation never presses Enter for you
   (unless you ask for it with the second shortcut).
-- **Show the small window when the app starts**: turn it off to keep only the
-  tray icon. A click on the icon then shows the window, another click or its
-  `x` hides it; the shortcut works either way and the icon's colour shows the
-  state.
+- **The small window**, three ways of staying out of the way:
+  - *a bar that stays on screen* (default);
+  - *a bubble*: the microphone alone, where you drag it. It opens into the
+    bar when the mouse stays on it, and by itself while there is something to
+    read (a dictation in progress, its text, an error, a meeting that starts
+    or was sent), then folds back about a second after the mouse has left.
+    It never takes the keyboard focus, so the mouse is what it goes by. On
+    the right half of the screen the bar opens towards the left. A ring
+    around the bubble is red while a meeting is recorded, amber when the bar
+    has something you have not read. This one needs Windows: on Linux the
+    window cannot change size.
+  - *hidden*: the bar comes up next to the tray icon when the mouse stays on
+    the icon, with no click, and goes away once the mouse has left both. It
+    also comes up for a few seconds when a meeting recording starts, stops
+    and is sent. The tray icon is then what shows the state: keep it on the
+    taskbar, not among the hidden icons. (Linux does not tell an app that
+    the mouse is over its icon: use the tray menu there.)
+- **Show the small window when the app starts** (bar and bubble): turn it off
+  to keep only the tray icon. A click on the icon then shows the window,
+  another click or its `x` hides it; the shortcut works either way and the
+  icon shows the state.
 - **Show a mark against the mouse pointer during a dictation**: on by
   default. The mark follows the pointer, lets clicks through and never takes
   the focus. Nothing is changed in Windows: the mouse cursors stay as they
@@ -355,7 +376,8 @@ shortcut / tray / button
 `ui/` is the interface (plain HTML, CSS and JavaScript, no build step):
 `index.html` is the small window, `settings.html` the form, `badge.html` the
 mark next to the pointer. `tray.rs` holds the tray icon and the windows,
-`badge.rs` moves the mark, `hotkey.rs` the shortcuts, `config.rs` the settings
+`widget.rs` decides where the small window is and when (bar, bubble, next to
+the tray icon), `badge.rs` moves the mark, `hotkey.rs` the shortcuts, `config.rs` the settings
 and the key.
 
 ## Development
