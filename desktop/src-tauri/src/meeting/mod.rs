@@ -551,7 +551,10 @@ pub fn send_next(app: &AppHandle) {
 /// The app is closing: finish the file of a recording in progress, so that it
 /// is whole. It is sent the next time the app starts.
 pub fn shutdown(app: &AppHandle) {
-    let state = meetings(app);
+    // An app that stops before it finished starting has nothing to finish
+    let Some(state) = app.try_state::<Meetings>() else {
+        return;
+    };
     let mut inner = state.inner.lock().unwrap();
     inner.test = None;
     if let Some(session) = inner.recording.take() {

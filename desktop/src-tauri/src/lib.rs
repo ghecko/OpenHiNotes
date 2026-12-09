@@ -25,8 +25,11 @@ use controller::Controller;
 pub fn run() {
     let app = tauri::Builder::default()
         // Starting the app a second time only brings the first one forward
+        // (once the first one has finished starting)
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            tray::show_widget(app);
+            if app.try_state::<Controller>().is_some() {
+                tray::show_widget(app);
+            }
         }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
