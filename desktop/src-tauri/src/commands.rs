@@ -287,8 +287,17 @@ pub async fn list_microphones() -> Result<Vec<InputDevice>, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The small window asks when it loads, and it can load before the app has
+/// finished starting: its window is created first, and on Windows creating
+/// the next one lets its requests through. The two states are arguments so
+/// that such a request is refused instead of stopping the app; the page asks
+/// again a moment later.
 #[tauri::command]
-pub fn meeting_status(app: AppHandle) -> MeetingStatus {
+pub fn meeting_status(
+    app: AppHandle,
+    _controller: State<'_, Controller>,
+    _meetings: State<'_, meeting::Meetings>,
+) -> MeetingStatus {
     meeting::status(&app)
 }
 

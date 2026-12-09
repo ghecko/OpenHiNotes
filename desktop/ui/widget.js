@@ -404,8 +404,23 @@ listen('status', (event) => {
 listen('level', (event) => onLevel(event.payload));
 listen('meeting', (event) => onMeeting(event.payload));
 
-invoke('get_status').then((current) => {
+// This window exists before the app has finished starting: a request that
+// comes too early is refused, and what the app sends while it starts is
+// missed. So the two states are asked for until the app answers.
+function ask(command, use, tries = 20) {
+  invoke(command)
+    .then(use)
+    .catch(() => {
+      if (tries > 0) setTimeout(() => ask(command, use, tries - 1), 250);
+    });
+}
+
+ask('get_status', (current) => {
+  // Something newer may have arrived meanwhile
+  if (status) return;
   status = current;
   render();
 });
-invoke('meeting_status').then(onMeeting);
+ask('meeting_status', (current) => {
+  if (!meeting) onMeeting(current);
+});
