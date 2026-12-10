@@ -119,9 +119,11 @@ pub fn widget_moved(
     widget::moved(&app, &window)
 }
 
-/// The page of the small window wants its bubble folded, or open as the
-/// bar. Answers with the shape the window has now: always the bar when the
-/// small window is not set to be a bubble.
+/// The page of the small window is about to draw the bar out of its bubble
+/// (asked before it does), or has drawn it back into the bubble (asked once
+/// it has): the window lets the mouse through wherever only the bubble is
+/// drawn. Answers with what the window is now: always the bar when the small
+/// window is not set to be a bubble.
 #[tauri::command]
 pub fn widget_fold(
     app: AppHandle,
@@ -129,6 +131,14 @@ pub fn widget_fold(
     folded: bool,
 ) -> widget::Shape {
     widget::fold(&app, folded)
+}
+
+/// Whether the bar that lives by the tray icon is up, for the page of the
+/// small window when it starts: it is told of every coming and going after
+/// that.
+#[tauri::command]
+pub fn widget_presence(app: AppHandle, _controller: State<'_, Controller>) -> widget::Presence {
+    widget::presence(&app)
 }
 
 /// What the Settings form shows.

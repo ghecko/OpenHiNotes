@@ -23,6 +23,7 @@
 
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -36,7 +37,7 @@ use crate::config::{self, Correction, OutputMode, Settings, Trigger, WidgetStyle
 use crate::focus::WindowId;
 use crate::history::History;
 use crate::inject::{self, Delivery};
-use crate::{badge, diag, focus, tray};
+use crate::{badge, diag, focus, tray, widget};
 
 /// Shorter than this is a slip of the finger, not a dictation
 const MIN_SECONDS: f32 = 0.4;
@@ -409,10 +410,16 @@ fn controller(app: &AppHandle) -> tauri::State<'_, Controller> {
     app.state::<Controller>()
 }
 
+/// The last thing that went wrong that the small window was brought out
+/// for, as `Status::result` counts them: once each.
+static TOLD: AtomicU64 = AtomicU64::new(0);
+
 /// Tell the windows and the tray what the current state is.
 pub fn publish(app: &AppHandle) {
     let state = controller(app);
     let status = state.status();
+    let went_wrong = status.is_error && status.message.is_some() && status.phase == Phase::Idle;
+    let news = went_wrong && TOLD.swap(status.result, Ordering::SeqCst) != status.result;
     tray::refresh(app, &status);
     let settings = state.settings();
     badge::update(
@@ -425,6 +432,11 @@ pub fn publish(app: &AppHandle) {
         },
     );
     let _ = app.emit("status", status);
+    if news {
+        // A small window that stays in the tray icon comes out for it: what
+        // went wrong is written there, and nowhere else on screen
+        widget::news(app);
+    }
 }
 
 /// One press of a shortcut, the tray icon or the button. `trigger` only

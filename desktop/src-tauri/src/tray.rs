@@ -153,7 +153,15 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } => {
                 let app = tray.app_handle();
-                match app.state::<Controller>().settings().tray_click {
+                let settings = app.state::<Controller>().settings();
+                if settings.widget_style == WidgetStyle::Hover {
+                    // The bar lives in the icon: a click brings it out like
+                    // the mouse staying on it does (and is the way to it
+                    // where the system does not say that the mouse is there)
+                    widget::peek(app, widget::GLANCE);
+                    return;
+                }
+                match settings.tray_click {
                     TrayClick::Widget => toggle_widget(app),
                     TrayClick::Dictate => controller::toggle(app, Trigger::Main),
                 }

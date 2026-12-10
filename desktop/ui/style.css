@@ -26,8 +26,9 @@ button {
 
 /* ── The small window ─────────────────────────────────────────────── */
 
-/* The window itself is see-through: the bar, or the bubble it folds into,
-   is drawn in it. */
+/* The window itself is see-through and always has the size of the bar: the
+   bar is drawn in it, or only the bubble the bar rolls up into. The window
+   never moves or changes size for that. */
 body.widget {
   height: 100vh;
   overflow: hidden;
@@ -38,6 +39,11 @@ body.widget {
 }
 
 .widget .shell {
+  /* Half the width of the bubble, and where the middle of the microphone
+     is from the end of the bar it sits at */
+  --bubble: 26px;
+  --mic: 33px;
+  position: relative;
   height: 100%;
   display: flex;
   align-items: center;
@@ -47,13 +53,16 @@ body.widget {
   background: var(--navy);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 14px;
-  transition: opacity 0.07s linear;
+  /* How much of the bar is drawn: all of it here, a disc around the
+     microphone when it is rolled up. Going from one to the other is the
+     bar rolling out of the bubble, and back into it: it sets off gently,
+     and what is on the bar comes into view behind the edge that moves. */
+  clip-path: inset(0 0 0 0 round 14px);
+  transition: clip-path 0.34s cubic-bezier(0.3, 0, 0.15, 1);
 }
 
-/* The window is changing size and place: nothing is drawn in between, so
-   that the microphone is never seen where it is not */
-.widget.morphing .shell {
-  opacity: 0;
+.widget .shell > * {
+  transition: opacity 0.22s ease 0.1s;
 }
 
 /* On the right half of the screen the bubble is the right end of the bar:
@@ -67,40 +76,69 @@ body.widget {
   text-align: right;
 }
 
-/* Folded into a bubble: the microphone alone, on a disc of the bar's colour */
+/* Rolled up into a bubble: the microphone alone, on a disc of the bar.
+   Rolling up is a little quicker than rolling out (widget.js waits for it
+   before the window is cut down to the bubble: ROLL_MS). */
 [data-folded='true'] .shell {
-  justify-content: center;
-  gap: 0;
-  padding: 0;
-  border-color: transparent;
-  background: transparent;
+  clip-path: inset(
+    calc(50% - var(--bubble)) calc(100% - var(--mic) - var(--bubble)) calc(50% - var(--bubble))
+      calc(var(--mic) - var(--bubble)) round var(--bubble)
+  );
+  transition: clip-path 0.26s cubic-bezier(0.4, 0, 0.6, 1);
+}
+
+[data-folded='true'][data-side='right'] .shell {
+  clip-path: inset(
+    calc(50% - var(--bubble)) calc(var(--mic) - var(--bubble)) calc(50% - var(--bubble))
+      calc(100% - var(--mic) - var(--bubble)) round var(--bubble)
+  );
 }
 
 [data-folded='true'] .shell > :not(#mic) {
-  display: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.1s ease;
 }
 
-[data-folded='true'] #mic {
-  outline: 4px solid var(--navy);
-}
-
-/* A ring around the bubble for what the bar would say: something to read
-   (amber), a meeting being recorded (red) */
-[data-folded='true'] #mic::before {
+/* The rim of the bubble. It takes a colour, and the bubble gets a little
+   larger, for what the bar would say: something went wrong and has not been
+   read yet (amber), a meeting is being recorded (red). */
+.widget .shell::after {
   content: '';
   position: absolute;
-  inset: -8px;
-  border: 2.5px solid transparent;
+  top: 50%;
+  left: calc(var(--mic) - 1px);
+  box-sizing: border-box;
+  width: calc(2 * var(--bubble));
+  height: calc(2 * var(--bubble));
+  transform: translate(-50%, -50%);
+  border: 2.5px solid rgba(255, 255, 255, 0.08);
   border-radius: 50%;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease, border-color 0.2s ease, width 0.2s ease, height 0.2s ease;
 }
 
-[data-folded='true'][data-view='error'] #mic::before,
-[data-folded='true'][data-unsent='true'] #mic::before {
+[data-side='right'] .shell::after {
+  left: auto;
+  right: calc(var(--mic) - 1px);
+  transform: translate(50%, -50%);
+}
+
+[data-folded='true'] .shell::after {
+  opacity: 1;
+}
+
+[data-folded='true'][data-unread='true'] .shell,
+[data-folded='true'][data-meeting='recording'] .shell {
+  --bubble: 30px;
+}
+
+[data-folded='true'][data-unread='true'] .shell::after {
   border-color: var(--amber);
 }
 
-[data-folded='true'][data-meeting='recording'] #mic::before {
+[data-folded='true'][data-meeting='recording'] .shell::after {
   border-color: var(--red);
   animation: ring 1.6s ease-in-out infinite;
 }
@@ -108,6 +146,123 @@ body.widget {
 @keyframes ring {
   50% {
     opacity: 0.45;
+  }
+}
+
+/* Until the app has said which way the window stays out of the way, and
+   which end of the bar the microphone is at, nothing is drawn: a bubble is
+   not seen rolling up when the app starts */
+.widget.unshaped .shell {
+  visibility: hidden;
+}
+
+.widget.unshaped .shell,
+.widget.unshaped .shell > *,
+.widget.unshaped .shell::after {
+  transition: none;
+}
+
+/* Hidden until the mouse is over the tray icon: the bar comes out of the
+   icon like a genie out of its lamp, a wisp first that then spreads, and
+   goes back into it the same way. --from-x and --from-y say where the icon
+   is from the bar. (widget.js and widget.rs wait for the same times:
+   ARRIVE_MS, LEAVE_MS and LEAVING.) */
+[data-style='hover'] .shell {
+  transform-origin: var(--from-x, 80%) var(--from-y, 100%);
+}
+
+[data-style='hover'][data-presence='away'] .shell {
+  visibility: hidden;
+}
+
+[data-style='hover'][data-presence='arriving'] .shell {
+  animation: genie-out 0.34s both;
+}
+
+[data-style='hover'][data-presence='arriving'] .shell > * {
+  animation: genie-inside 0.34s ease-out both;
+}
+
+[data-style='hover'][data-presence='leaving'] .shell {
+  animation: genie-in 0.18s both;
+}
+
+[data-style='hover'][data-presence='leaving'] .shell > * {
+  animation: genie-inside 0.09s ease-in reverse both;
+}
+
+/* The wisp is the bar made narrow: its corners are given back the roundness
+   that being narrow takes from them, so that it rises with a round head */
+@keyframes genie-out {
+  0% {
+    transform: scale(0.04, 0.06);
+    clip-path: inset(0 round 180px / 20px);
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.3, 0.6, 0.5, 1);
+  }
+  12% {
+    opacity: 1;
+  }
+  30% {
+    transform: scale(0.1, 1);
+    clip-path: inset(0 round 180px / 20px);
+    animation-timing-function: cubic-bezier(0.35, 0, 0.15, 1);
+  }
+  100% {
+    transform: scale(1, 1);
+    clip-path: inset(0 round 14px);
+    opacity: 1;
+  }
+}
+
+@keyframes genie-in {
+  0% {
+    transform: scale(1, 1);
+    clip-path: inset(0 round 14px);
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.5);
+  }
+  62% {
+    transform: scale(0.1, 1);
+    clip-path: inset(0 round 180px / 20px);
+    opacity: 1;
+    animation-timing-function: ease-in;
+  }
+  100% {
+    transform: scale(0.04, 0.06);
+    clip-path: inset(0 round 180px / 20px);
+    opacity: 0;
+  }
+}
+
+@keyframes genie-inside {
+  0%,
+  45% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+/* Asked of the system not to move things about: the bar is there, or is not */
+@media (prefers-reduced-motion: reduce) {
+  .widget .shell,
+  .widget .shell > *,
+  .widget .shell::after {
+    transition-duration: 0.01s;
+    transition-delay: 0s;
+  }
+
+  [data-style='hover'][data-presence='arriving'] .shell,
+  [data-style='hover'][data-presence='leaving'] .shell {
+    animation-name: genie-plain;
+  }
+}
+
+@keyframes genie-plain {
+  0% {
+    opacity: 1;
   }
 }
 
@@ -208,7 +363,7 @@ body.widget {
   color: var(--text-on-navy);
   display: grid;
   place-items: center;
-  transition: transform 0.1s ease, background 0.2s ease;
+  transition: transform 0.1s ease, background 0.2s ease, opacity 0.22s ease 0.1s;
 }
 
 #meet:hover {
@@ -594,6 +749,23 @@ body.settings {
   margin: 5px 0 0;
   font-size: 12px;
   color: var(--muted);
+}
+
+/* What only goes with the choice above it: set in under that choice, and
+   only there while that choice is the one made */
+.settings .under {
+  margin: 4px 0 8px 6px;
+  padding: 0 0 4px 16px;
+  border-left: 2px solid var(--line);
+}
+
+.settings .under > fieldset:first-child {
+  margin-top: 0;
+}
+
+/* What follows a group of choices is another matter */
+.settings fieldset + label.choice {
+  margin-top: 16px;
 }
 
 .settings .row {

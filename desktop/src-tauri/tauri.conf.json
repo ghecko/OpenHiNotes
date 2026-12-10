@@ -16,8 +16,6 @@
         "title": "OpenHiNotes Dictation",
         "width": 360,
         "height": 64,
-        "minWidth": 48,
-        "minHeight": 48,
         "resizable": false,
         "maximizable": false,
         "minimizable": false,

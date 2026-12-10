@@ -268,27 +268,33 @@ One window, four tabs. **Meeting** is described under
 - **Text**: typed as keystrokes (default), pasted with Ctrl+V, or only copied.
   Line breaks become spaces, so a dictation never presses Enter for you
   (unless you ask for it with the second shortcut).
-- **The small window**, three ways of staying out of the way:
-  - *a bar that stays on screen* (default);
-  - *a bubble*: the microphone alone, where you drag it. It opens into the
-    bar when the mouse stays on it, and by itself while there is something to
-    read (a dictation in progress, its text, an error, a meeting that starts
-    or was sent), then folds back about a second after the mouse has left.
-    It never takes the keyboard focus, so the mouse is what it goes by. On
-    the right half of the screen the bar opens towards the left. A ring
-    around the bubble is red while a meeting is recorded, amber when the bar
-    has something you have not read. This one needs Windows: on Linux the
-    window cannot change size.
-  - *hidden*: the bar comes up next to the tray icon when the mouse stays on
-    the icon, with no click, and goes away once the mouse has left both. It
-    also comes up for a few seconds when a meeting recording starts, stops
-    and is sent. The tray icon is then what shows the state: keep it on the
+- **The small window** either stays on screen or stays in the tray icon.
+  - *Stays on screen*, with what goes with that:
+    - *as a bar* (default), or *as a bubble*: the microphone alone, where
+      you drag the bar to. The bar rolls out of the bubble when the mouse
+      stays on it, and by itself while there is something to read (a
+      dictation in progress, its text, an error, a meeting that starts or
+      was sent), then rolls back in about a second after the mouse has left.
+      It never takes the keyboard focus, so the mouse is what it goes by. On
+      the right half of the screen the bar rolls out towards the left: the
+      microphone never moves. The rim of the bubble is red while a meeting
+      is recorded, and amber when something went wrong that you have not
+      read: it goes back to plain once you have had the bar open under the
+      mouse for a moment (the bar goes on saying what went wrong, until the
+      next dictation or until the meeting is sent). On Windows the mouse
+      goes through the part of the window where nothing is drawn; on Linux
+      that strip, as long as the bar, stays the window's.
+    - *Show it when the app starts*: turn it off to keep only the tray icon
+      until you ask for the window there.
+    - *A click on the tray icon* shows or hides the small window, or starts
+      and stops a dictation.
+  - *Stays in the tray icon*: the bar comes out of the icon when the mouse
+    stays on it, with no click (a click does it too), and goes back into it
+    once the mouse has left both. It also comes out for a few seconds when
+    a meeting recording starts, stops and is sent, and when a dictation
+    fails. The tray icon is then what shows the state: keep it on the
     taskbar, not among the hidden icons. (Linux does not tell an app that
-    the mouse is over its icon: use the tray menu there.)
-- **Show the small window when the app starts** (bar and bubble): turn it off
-  to keep only the tray icon. A click on the icon then shows the window,
-  another click or its `x` hides it; the shortcut works either way and the
-  icon shows the state.
+    the mouse is over its icon: click it, or use the tray menu.)
 - **Show a mark against the mouse pointer during a dictation**: on by
   default. The mark follows the pointer, lets clicks through and never takes
   the focus. Nothing is changed in Windows: the mouse cursors stay as they
@@ -379,6 +385,16 @@ mark next to the pointer. `tray.rs` holds the tray icon and the windows,
 `widget.rs` decides where the small window is and when (bar, bubble, next to
 the tray icon), `badge.rs` moves the mark, `hotkey.rs` the shortcuts, `config.rs` the settings
 and the key.
+
+The small window never moves or changes size to become a bubble, or to come
+out of the tray icon: it always has the rectangle of the bar and is
+see-through, and `style.css` draws the bar rolling out of the bubble
+(`clip-path`) or coming out of the icon (`transform`). `widget.js` says when,
+and `widget.rs` only follows: while nothing but the bubble is drawn, it cuts
+the window down to the bubble's square (`SetWindowRgn`, Windows only) so that
+the rest of the rectangle belongs to what is underneath. The order matters:
+the whole window is given back before the bar is drawn, and cut down only
+after the bar has rolled back in.
 
 ## Development
 

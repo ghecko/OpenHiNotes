@@ -3,21 +3,26 @@
 //!
 //! - a bar that stays on screen;
 //! - a bubble that stays on screen, and opens into the bar under the mouse
-//!   or while there is something to read (the page decides when, this file
-//!   resizes the window);
+//!   or while there is something to read;
 //! - nothing until the mouse is over the tray icon: the bar then comes up
 //!   next to the icon, and goes away once the mouse has left both.
+//!
+//! The window always has the size and the place of the bar, and is
+//! see-through: the page draws the bubble at one end of it and unrolls the
+//! bar from there, so nothing on screen ever jumps. While only the bubble is
+//! drawn, the window is cut down to it, so that the rest of its rectangle
+//! belongs to what is underneath, for the mouse as for the eye.
 //!
 //! The window never takes the keyboard focus, so "the user is done with it"
 //! can only be read from where the mouse is.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 use crate::config::WidgetStyle;
 use crate::controller::Controller;
@@ -43,6 +48,16 @@ pub const GLANCE: Duration = Duration::from_millis(2500);
 /// started, ended, was sent)
 pub const NEWS: Duration = Duration::from_secs(4);
 const WATCH_EVERY: Duration = Duration::from_millis(100);
+/// Time the page takes to draw the bar going back into the tray icon,
+/// before the window is hidden (the animation is in style.css)
+const LEAVING: Duration = Duration::from_millis(200);
+/// The longest the page is kept waiting for the window to be whole again
+const CUT_WAIT: Duration = Duration::from_millis(300);
+/// Where the bar comes out of when the system does not say where the tray
+/// icon is: under it, towards the right, which is where the tray usually is
+const FROM_THE_CORNER: (f64, f64) = (0.8, 1.0);
+/// The page is told with this that the bar by the tray icon comes or goes
+const PRESENCE: &str = "widget-presence";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -93,11 +108,21 @@ pub enum Side {
     Right,
 }
 
-/// What the page is told after the window changed shape.
+/// What the page is told when it asks for the bubble or for the bar.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Shape {
     pub folded: bool,
     pub side: Side,
+}
+
+/// The bar that lives by the tray icon is coming up, or going away. `x` and
+/// `y` say where the icon is, from 0 to 1 across and down the window: the
+/// bar is drawn coming out of that point, and going back into it.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Presence {
+    here: bool,
+    x: f64,
+    y: f64,
 }
 
 /// Where the bar goes: where the user left it if that spot is still on a
@@ -153,17 +178,31 @@ fn side_of(bar: Rect, screen: Rect) -> Side {
     }
 }
 
-/// The bubble of a bar: its microphone, where the microphone is.
-fn bubble_of(bar: Rect, side: Side) -> Rect {
+/// The part of the bar's window the bubble is drawn in: a square at the end
+/// the microphone is at. Counted from the corner of the window.
+fn bubble_in(window: (i32, i32), side: Side) -> Rect {
+    let (width, height) = window;
     Rect {
         x: match side {
-            Side::Left => bar.x,
-            Side::Right => bar.x + bar.width - bar.height,
+            Side::Left => 0,
+            Side::Right => width - height,
         },
-        y: bar.y,
-        width: bar.height,
-        height: bar.height,
+        y: 0,
+        width: height,
+        height,
     }
+}
+
+/// The point of the bar nearest to the tray icon, from 0 to 1 across and
+/// down it: where the bar is drawn coming out of.
+fn towards(icon: Rect, bar: Rect) -> (f64, f64) {
+    let along = |middle: i32, from: i32, length: i32| {
+        (f64::from(middle - from) / f64::from(length.max(1))).clamp(0.0, 1.0)
+    };
+    (
+        along(icon.x + icon.width / 2, bar.x, bar.width),
+        along(icon.y + icon.height / 2, bar.y, bar.height),
+    )
 }
 
 /// Where the bar comes up for the tray icon: above the icon, and wholly in
@@ -186,8 +225,11 @@ fn next_to_icon(icon: Rect, screen: &Screen) -> Rect {
     }
 }
 
-/// The bubble is folded. Only means something in that style.
+/// The page draws only the bubble. Only means something in that style.
 static FOLDED: AtomicBool = AtomicBool::new(false);
+/// The part the window was last cut down to, not to ask the system again
+/// for what it already has. None: the whole window.
+static CUT: Mutex<Option<Rect>> = Mutex::new(None);
 
 /// The bar that comes up for the tray icon.
 struct Peek {
@@ -197,12 +239,18 @@ struct Peek {
     watched: bool,
     /// Where the tray icon was when the mouse last entered it
     icon: Option<Rect>,
+    /// The point of the bar the icon is nearest to (see `towards`)
+    from: (f64, f64),
+    /// Where the bar was last put
+    bar: Option<Rect>,
 }
 
 static PEEK: Mutex<Peek> = Mutex::new(Peek {
     until: None,
     watched: false,
     icon: None,
+    from: FROM_THE_CORNER,
+    bar: None,
 });
 
 fn style(app: &AppHandle) -> WidgetStyle {
@@ -255,46 +303,121 @@ fn icon_rect(app: &AppHandle) -> Option<Rect> {
     now.or(PEEK.lock().unwrap().icon)
 }
 
-/// Give the window the size and the place its style asks for now. Returns
-/// the end of the bar the microphone is at.
+/// Leave of the window only this part of it, counted from the corner of
+/// what the page draws in; None gives all of it back. What is left out
+/// stops being the window: it is not drawn, and the mouse goes through it
+/// to what is underneath.
 ///
-/// The window can be as small as the bubble because its configuration names
-/// a smallest size: without one, Windows keeps any window with a title bar
-/// style, shown or not, wider than that. (On Linux a window the user may not
-/// resize keeps its first size: the bubble is drawn in the window of the
-/// bar there.)
+/// Only Windows cuts a window that way here. Elsewhere the whole rectangle
+/// of the bar stays the window's, see-through where nothing is drawn.
+#[cfg(windows)]
+fn limit_to(window: &WebviewWindow, part: Option<Rect>) {
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    // The system counts from the corner of the window, borders included
+    let border = match (window.inner_position(), window.outer_position()) {
+        (Ok(inner), Ok(outer)) => (inner.x - outer.x, inner.y - outer.y),
+        _ => (0, 0),
+    };
+    // SAFETY: the handle is this live window's, and this runs on the thread
+    // that owns it. The system owns the region once it has been given one.
+    unsafe {
+        let region = part.map(|part| {
+            let (x, y) = (part.x + border.0, part.y + border.1);
+            CreateRectRgn(x, y, x + part.width, y + part.height)
+        });
+        let _ = SetWindowRgn(hwnd, region, true);
+    }
+}
+
+#[cfg(not(windows))]
+fn limit_to(_window: &WebviewWindow, _part: Option<Rect>) {}
+
+/// Cut the window down to this part of it, or give it all back (see
+/// `limit_to`). `wait`: do not return before the system has done it, for the
+/// page that is about to draw outside the part the window was cut down to.
+fn cut(window: &WebviewWindow, part: Option<Rect>, wait: bool) {
+    // The lock is let go of before anything is asked of the main thread:
+    // the main thread may be here too, waiting for it
+    if std::mem::replace(&mut *CUT.lock().unwrap(), part) == part {
+        return;
+    }
+    let (done, is_done) = mpsc::channel();
+    let target = window.clone();
+    // Run where it stands when this is the main thread already
+    let asked = window.run_on_main_thread(move || {
+        limit_to(&target, part);
+        let _ = done.send(());
+    });
+    if wait && asked.is_ok() {
+        let _ = is_done.recv_timeout(CUT_WAIT);
+    }
+}
+
+/// Bring what is left of the window in line with what the page draws in it:
+/// the bubble alone, or the bar. Returns the end of the bar the microphone
+/// is at.
+///
+/// `place` is where the bar is: the place it was left at, as the settings
+/// keep it, or the one a drag has just given it. The window is not asked: a
+/// hidden one does not always know where it will be.
+fn shape(app: &AppHandle, window: &WebviewWindow, place: Option<(i32, i32)>, wait: bool) -> Side {
+    let (screens, main) = screens(window);
+    let bar = bar_on(place, &screens, main)
+        .filter(|_| style(app) == WidgetStyle::Bubble)
+        .map(|(bar, screen)| (bar, side_of(bar, screen.area)));
+    let Some((bar, side)) = bar else {
+        cut(window, None, wait);
+        return Side::Left;
+    };
+    let folded = FOLDED.load(Ordering::SeqCst);
+    cut(
+        window,
+        folded.then(|| bubble_in((bar.width, bar.height), side)),
+        wait,
+    );
+    side
+}
+
+/// Give the window the place its style asks for now, with the size of the
+/// bar. Returns the end of the bar the microphone is at.
 pub fn layout(app: &AppHandle) -> Side {
     let Some(window) = tray::widget(app) else {
         return Side::Left;
     };
     let settings = app.state::<Controller>().settings();
     let (screens, main) = screens(&window);
-    let (rect, side) = match settings.widget_style {
+    let rect = match settings.widget_style {
         WidgetStyle::Hover => {
-            let by_icon = icon_rect(app).and_then(|icon| {
+            let icon = icon_rect(app);
+            let by_icon = icon.and_then(|icon| {
                 let middle = (icon.x + icon.width / 2, icon.y + icon.height / 2);
                 let screen = screens.iter().find(|s| s.area.contains(middle))?;
                 Some(next_to_icon(icon, screen))
             });
             // No icon to go by (it is not shown, or the system does not say
-            // where it is): the corner the bar has by default
+            // where it is): the corner the bar has by default, which is
+            // above the tray where the tray usually is
             let Some(rect) = by_icon.or_else(|| bar_on(None, &screens, main).map(|(bar, _)| bar))
             else {
                 return Side::Left;
             };
-            (rect, Side::Left)
+            let mut peek = PEEK.lock().unwrap();
+            peek.from = match (icon, by_icon) {
+                (Some(icon), Some(bar)) => towards(icon, bar),
+                _ => FROM_THE_CORNER,
+            };
+            peek.bar = Some(rect);
+            rect
         }
-        style => {
-            let Some((bar, screen)) = bar_on(settings.widget_position, &screens, main) else {
+        _ => {
+            let Some((bar, _)) = bar_on(settings.widget_position, &screens, main) else {
                 return Side::Left;
             };
-            if style == WidgetStyle::Bubble {
-                let side = side_of(bar, screen.area);
-                let folded = FOLDED.load(Ordering::SeqCst);
-                (if folded { bubble_of(bar, side) } else { bar }, side)
-            } else {
-                (bar, Side::Left)
-            }
+            bar
         }
     };
     // The place first: on its way to another screen the system may resize
@@ -302,41 +425,36 @@ pub fn layout(app: &AppHandle) -> Side {
     // one that counts
     let _ = window.set_position(PhysicalPosition::new(rect.x, rect.y));
     let _ = window.set_size(PhysicalSize::new(rect.width as u32, rect.height as u32));
-    side
+    shape(app, &window, settings.widget_position, false)
 }
 
-/// The page wants the bubble folded or open. Any other style has the bar.
+/// The page is about to draw the bar out of the bubble, or has just drawn
+/// it back into the bubble: what is left of the window follows. The window
+/// itself stays where it is, with the size it has. Any other style has the
+/// bar.
 pub fn fold(app: &AppHandle, folded: bool) -> Shape {
     let folded = folded && style(app) == WidgetStyle::Bubble;
     FOLDED.store(folded, Ordering::SeqCst);
-    Shape {
-        folded,
-        side: layout(app),
-    }
+    let place = app.state::<Controller>().settings().widget_position;
+    let side = tray::widget(app).map_or(Side::Left, |window| shape(app, &window, place, true));
+    Shape { folded, side }
 }
 
 /// The drag ended: remember where the bar is now. Returns the end the
 /// microphone is at from here on (a bubble dragged across the middle of the
 /// screen opens the other way).
 pub fn moved(app: &AppHandle, window: &WebviewWindow) -> Side {
-    let style = style(app);
     // Next to the tray icon, the bar has no place of its own to remember;
     // and a bubble is only ever dragged open, by the bar
-    if style == WidgetStyle::Hover || FOLDED.load(Ordering::SeqCst) {
+    if style(app) == WidgetStyle::Hover || FOLDED.load(Ordering::SeqCst) {
         return Side::Left;
     }
     let Ok(position) = window.outer_position() else {
         return Side::Left;
     };
-    app.state::<Controller>()
-        .set_widget_position((position.x, position.y));
-    if style != WidgetStyle::Bubble {
-        return Side::Left;
-    }
-    let (screens, main) = screens(window);
-    bar_on(Some((position.x, position.y)), &screens, main)
-        .map(|(bar, screen)| side_of(bar, screen.area))
-        .unwrap_or(Side::Left)
+    let place = (position.x, position.y);
+    app.state::<Controller>().set_widget_position(place);
+    shape(app, window, Some(place), false)
 }
 
 fn show(app: &AppHandle) {
@@ -368,8 +486,51 @@ pub fn show_now(app: &AppHandle) {
 
 /// Hidden by hand: its cross, the tray menu, a click on the tray icon.
 pub fn hide_now(app: &AppHandle) {
-    PEEK.lock().unwrap().until = None;
+    let was_up = PEEK.lock().unwrap().until.take().is_some();
+    if was_up && style(app) == WidgetStyle::Hover {
+        // Back into the tray icon, as when the mouse leaves it
+        let app = app.clone();
+        thread::spawn(move || leave(&app));
+    } else {
+        put_away(app);
+    }
+}
+
+/// Tell the page that the bar by the tray icon is coming up or going away,
+/// and where the icon is from the bar.
+fn announce(app: &AppHandle, here: bool) {
+    let (x, y) = PEEK.lock().unwrap().from;
+    let _ = app.emit_to(tray::WIDGET, PRESENCE, Presence { here, x, y });
+}
+
+/// Whether the bar by the tray icon is up, for a page that was not there
+/// (or not listening yet) when it was told.
+pub fn presence(app: &AppHandle) -> Presence {
+    let peek = PEEK.lock().unwrap();
+    Presence {
+        here: peek.until.is_some() && style(app) == WidgetStyle::Hover,
+        x: peek.from.0,
+        y: peek.from.1,
+    }
+}
+
+/// The bar goes back into the tray icon: the page draws that, and then the
+/// window is hidden. Not on the main thread: this waits for the drawing.
+fn leave(app: &AppHandle) {
+    announce(app, false);
+    thread::sleep(LEAVING);
+    // In another style by now, the window is no longer this thread's to
+    // hide; and asked for again meanwhile, it stays
+    let gone = || PEEK.lock().unwrap().until.is_none();
+    if style(app) != WidgetStyle::Hover || !gone() {
+        return;
+    }
     put_away(app);
+    // Asked for again in that very instant
+    if !gone() {
+        show(app);
+        announce(app, true);
+    }
 }
 
 /// The mouse came over the tray icon. If it is still there a moment later,
@@ -398,14 +559,21 @@ pub fn peek(app: &AppHandle, at_least: Duration) {
     if style(app) != WidgetStyle::Hover {
         return;
     }
-    let start_watching = {
+    let (coming, start_watching) = {
         let mut peek = PEEK.lock().unwrap();
         let until = Instant::now() + at_least;
+        let coming = peek.until.is_none();
         peek.until = Some(peek.until.map_or(until, |current| current.max(until)));
-        !std::mem::replace(&mut peek.watched, true)
+        (coming, !std::mem::replace(&mut peek.watched, true))
     };
-    layout(app);
+    if coming {
+        // Up already, it stays where it is, under the mouse that may be on it
+        layout(app);
+    }
     show(app);
+    // Told again when it is up already: a page that was drawing it away
+    // draws it back
+    announce(app, true);
     if start_watching {
         let app = app.clone();
         thread::spawn(move || watch(&app));
@@ -419,7 +587,9 @@ fn mouse_is_near(app: &AppHandle) -> bool {
         return false;
     };
     let pointer = (pointer.x as i32, pointer.y as i32);
-    let bar = tray::widget(app).and_then(|window| {
+    // Where the window says it is (it may have been dragged), and where it
+    // was put: a window that has just been shown does not always know yet
+    let window = tray::widget(app).and_then(|window| {
         let position = window.outer_position().ok()?;
         let size = window.outer_size().ok()?;
         Some(Rect {
@@ -429,9 +599,12 @@ fn mouse_is_near(app: &AppHandle) -> bool {
             height: size.height as i32,
         })
     });
+    let put = PEEK.lock().unwrap().bar;
     let room = 12;
-    bar.is_some_and(|bar| bar.grown(room).contains(pointer))
-        || icon_rect(app).is_some_and(|icon| icon.grown(room).contains(pointer))
+    [window, put, icon_rect(app)]
+        .into_iter()
+        .flatten()
+        .any(|rect| rect.grown(room).contains(pointer))
 }
 
 /// Take the bar away once the mouse has been away from it for a moment.
@@ -444,12 +617,15 @@ fn watch(app: &AppHandle) {
         let over = {
             let mut peek = PEEK.lock().unwrap();
             let now = Instant::now();
-            if near {
-                peek.until = Some(peek.until.map_or(now + LINGER, |u| u.max(now + LINGER)));
-            }
             let over = match peek.until {
-                Some(until) => now >= until,
+                // Hidden by hand with the mouse still on it: it does not
+                // come back for that mouse
                 None => true,
+                Some(until) if near => {
+                    peek.until = Some(until.max(now + LINGER));
+                    false
+                }
+                Some(until) => now >= until,
             };
             if over {
                 peek.until = None;
@@ -458,24 +634,16 @@ fn watch(app: &AppHandle) {
             over
         };
         if over {
-            // In another style by now, the window is no longer this
-            // thread's to hide
-            if style(app) == WidgetStyle::Hover {
-                put_away(app);
-                // Asked for again in that very instant: it stays
-                if PEEK.lock().unwrap().until.is_some() {
-                    show(app);
-                }
-            }
+            leave(app);
             return;
         }
     }
 }
 
 /// Something worth a look happened while nobody asked for the window: a
-/// meeting recording ended, was sent or could not be. The bar that lives by
-/// the tray icon comes up for a moment; in the two other styles the window
-/// is on screen already, or was hidden on purpose.
+/// meeting recording ended, was sent or could not be, a dictation failed.
+/// The bar that lives in the tray icon comes out for a moment; in the two
+/// other styles the window is on screen already, or was hidden on purpose.
 pub fn news(app: &AppHandle) {
     peek(app, NEWS);
 }
@@ -500,7 +668,10 @@ pub fn restyle(app: &AppHandle, previous: WidgetStyle) {
     FOLDED.store(false, Ordering::SeqCst);
     PEEK.lock().unwrap().until = None;
     if style == WidgetStyle::Hover {
+        // Hidden first: it is not seen going to the tray icon. Placing it
+        // also gives back the whole of a window that was cut to a bubble.
         put_away(app);
+        layout(app);
     } else {
         layout(app);
         show(app);
@@ -577,24 +748,31 @@ mod tests {
             height: 64,
         };
         assert_eq!(side_of(right, area), Side::Right);
-        // The microphone does not move when the bar opens: same right edge
-        let bubble = bubble_of(right, Side::Right);
+        // The window stays the bar's: the bubble is the square at its right
+        // end, counted from the corner of the window
         assert_eq!(
-            bubble,
+            bubble_in((360, 64), Side::Right),
             Rect {
-                x: 1544 + 360 - 64,
-                y: 952,
+                x: 360 - 64,
+                y: 0,
                 width: 64,
                 height: 64
             }
         );
-        assert_eq!(bubble.x + bubble.width, right.x + right.width);
 
         let left = Rect { x: 40, ..right };
         assert_eq!(side_of(left, area), Side::Left);
-        // On the left the window only gets wider: it does not move at all
-        let bubble = bubble_of(left, Side::Left);
-        assert_eq!((bubble.x, bubble.y), (left.x, left.y));
+        assert_eq!(
+            bubble_in((360, 64), Side::Left),
+            Rect {
+                x: 0,
+                y: 0,
+                width: 64,
+                height: 64
+            }
+        );
+        // At 150 % the window is one and a half times as large, so is its bubble
+        assert_eq!(bubble_in((540, 96), Side::Right).x, 540 - 96);
         // On a second screen the middle is the middle of that screen
         let second = screen(1920, 2560, 1440, 0, 1.0).area;
         let there = Rect { x: 2000, ..right };
@@ -657,6 +835,49 @@ mod tests {
         };
         let bar = next_to_icon(hidden, &taskbar_below);
         assert_eq!(bar.y + bar.height + 8, hidden.y);
+    }
+
+    #[test]
+    fn the_bar_comes_out_of_the_point_nearest_to_the_icon() {
+        let taskbar_below = screen(0, 1920, 1080, 48, 1.0);
+        let icon = Rect {
+            x: 1700,
+            y: 1044,
+            width: 24,
+            height: 24,
+        };
+        // Centred on the icon: out of the middle of its lower edge
+        let bar = next_to_icon(icon, &taskbar_below);
+        assert_eq!(towards(icon, bar), (0.5, 1.0));
+        // Pushed in from the corner of the screen: the icon is under its right end
+        let corner = Rect { x: 1890, ..icon };
+        let bar = next_to_icon(corner, &taskbar_below);
+        let (across, down) = towards(corner, bar);
+        assert!(across > 0.9 && across <= 1.0, "{across}");
+        assert_eq!(down, 1.0);
+        // The taskbar at the top: out of its upper edge
+        let above = Rect { y: 12, ..icon };
+        let bar = Rect {
+            x: 1532,
+            y: 56,
+            width: 360,
+            height: 64,
+        };
+        assert_eq!(towards(above, bar), (0.5, 0.0));
+        // The taskbar on the left, the bar beside the icon: out of its left end
+        let beside = Rect {
+            x: 20,
+            y: 900,
+            width: 24,
+            height: 24,
+        };
+        let bar = Rect {
+            x: 72,
+            y: 880,
+            width: 360,
+            height: 64,
+        };
+        assert_eq!(towards(beside, bar), (0.0, 0.5));
     }
 
     #[test]
