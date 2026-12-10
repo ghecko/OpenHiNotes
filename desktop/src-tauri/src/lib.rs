@@ -56,6 +56,7 @@ pub fn run() {
             commands::move_widget,
             commands::widget_moved,
             commands::widget_fold,
+            commands::widget_presence,
             commands::get_settings,
             commands::save_settings,
             commands::get_badge_look,

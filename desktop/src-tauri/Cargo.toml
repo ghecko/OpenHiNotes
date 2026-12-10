@@ -48,6 +48,7 @@ tokio = { version = "1", features = ["time"] }
 keyring = { version = "3", features = ["windows-native"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",

@@ -31,6 +31,8 @@ const fields = {
   autostart: $('autostart'),
 };
 
+/** Where the shape of the small window is kept while it lives in the tray icon */
+const SHAPE_KEY = 'widget-shape';
 let hasSavedKey = false;
 /** The shortcuts the form holds. A field shows its own, or "Press the keys…" while it listens. */
 const hotkeys = { main: '', second: '', correct: '', erase: '' };
@@ -79,9 +81,27 @@ function setUnsaved(value) {
   renderFooter();
 }
 
-/** Hidden until the mouse is over the tray icon, the small window is not shown at startup either. */
+/** What goes with a window that stays on screen (its shape, whether it is
+ *  there at startup, what a click on the tray icon does) is only offered for
+ *  one; the bar that lives in the tray icon has none of it. */
 function renderWidgetChoices() {
-  fields.showAtStartup.disabled = radio('widget-style') === 'hover';
+  const inTray = radio('widget-where') === 'tray';
+  $('on-screen').hidden = inTray;
+  $('in-tray').hidden = !inTray;
+  $('bubble-hint').hidden = radio('widget-shape') !== 'bubble';
+}
+
+/** The three ways the small window stays out of the way, as the two questions the form asks. */
+function widgetStyle() {
+  if (radio('widget-where') === 'tray') return 'hover';
+  return radio('widget-shape') === 'bubble' ? 'bubble' : 'bar';
+}
+
+function setWidgetStyle(style) {
+  setRadio('widget-where', style === 'hover' ? 'tray' : 'screen');
+  // In the tray icon it has no shape: the one it would have on screen is kept for a change of mind
+  if (style !== 'hover') localStorage.setItem(SHAPE_KEY, style);
+  setRadio('widget-shape', style === 'hover' ? localStorage.getItem(SHAPE_KEY) || 'bar' : style);
 }
 
 function show(view) {
@@ -110,7 +130,7 @@ function show(view) {
   fields.secondSend.checked = s.second_send;
   setRadio('hotkey-mode', s.hotkey_mode);
   setRadio('output', s.output);
-  setRadio('widget-style', s.widget_style);
+  setWidgetStyle(s.widget_style);
   setRadio('tray-click', s.tray_click);
   fields.trailingSpace.checked = s.trailing_space;
   fields.showAtStartup.checked = s.show_at_startup;
@@ -141,7 +161,7 @@ function collect() {
       correct_hotkey: hotkeys.correct,
       erase_hotkey: hotkeys.erase,
       output: radio('output') || 'type',
-      widget_style: radio('widget-style') || 'bar',
+      widget_style: widgetStyle(),
       tray_click: radio('tray-click') || 'widget',
       max_seconds: Number(fields.maxSeconds.value) || 300,
       trailing_space: fields.trailingSpace.checked,
@@ -261,7 +281,7 @@ for (const panel of ['panel-dictation', 'panel-server', 'panel-app']) {
 }
 document.addEventListener('tab', renderFooter);
 
-for (const choice of document.querySelectorAll('input[name="widget-style"]')) {
+for (const choice of document.querySelectorAll('input[name="widget-where"], input[name="widget-shape"]')) {
   choice.addEventListener('change', renderWidgetChoices);
 }
 $('close').addEventListener('click', () => invoke('close_settings'));
