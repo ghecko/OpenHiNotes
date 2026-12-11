@@ -637,7 +637,9 @@ export function TranscriptionDetail() {
       ? 'This audio was uploaded and was not kept on the server'
       : sourceLocation?.kind === 'recording'
         ? 'This audio was recorded in the browser and was not kept on the server'
-        : null;
+        : sourceLocation?.kind === 'desktop'
+          ? 'This meeting was recorded by the desktop app and its audio was not kept on the server'
+          : null;
   // A connected HiDock that does not give its file list: the recording may be on it
   const unreadLabels = useAppStore.getState().devices
     .filter((d) => unreadDevices.includes(d.id))

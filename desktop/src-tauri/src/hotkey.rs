@@ -1,7 +1,8 @@
 //! The global shortcuts, usable from any application: the main one starts
 //! and stops a dictation, an optional second one does the same with its own
 //! language and ending. Two more optional ones act on the last dictation:
-//! one has it checked against the vocabulary, one erases it.
+//! one has it checked against the vocabulary, one erases it. A last optional
+//! one starts and stops the recording of a meeting.
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{
@@ -10,7 +11,7 @@ use tauri_plugin_global_shortcut::{
 
 use crate::config::{HotkeyMode, Settings, Trigger, SHORTCUTS};
 use crate::controller::{self, Controller};
-use crate::{diag, inject};
+use crate::{diag, inject, meeting};
 
 /// Read a shortcut such as "Ctrl+Alt+Space". Empty means no shortcut.
 pub fn parse(text: &str) -> Result<Option<Shortcut>, String> {
@@ -38,8 +39,11 @@ pub fn parse(text: &str) -> Result<Option<Shortcut>, String> {
 }
 
 /// The shortcuts of some settings: main, second, the one that corrects, the
-/// one that erases.
+/// one that erases, the one that records a meeting.
 type Set = [Option<Shortcut>; SHORTCUTS];
+
+/// Place of the shortcut that records a meeting among them.
+pub const MEETING: usize = 4;
 
 /// The same ones as the user wrote them.
 fn texts(settings: &Settings) -> [&String; SHORTCUTS] {
@@ -48,6 +52,7 @@ fn texts(settings: &Settings) -> [&String; SHORTCUTS] {
         &settings.second_hotkey,
         &settings.correct_hotkey,
         &settings.erase_hotkey,
+        &settings.meeting_hotkey,
     ]
 }
 
@@ -60,6 +65,8 @@ enum Action {
     Correct,
     /// Take the last dictation back out of its window
     Erase,
+    /// Start or stop the recording of a meeting
+    Meeting,
 }
 
 /// The shortcuts a form asks for, or why they cannot be used.
@@ -68,6 +75,7 @@ fn wanted(settings: &Settings) -> Result<Set, String> {
     let second = parse(&settings.second_hotkey)?;
     let correct = parse(&settings.correct_hotkey)?;
     let erase = parse(&settings.erase_hotkey)?;
+    let meeting = parse(&settings.meeting_hotkey)?;
     if second.is_some() && second == main {
         return Err("The two shortcuts are the same: choose another one for the second".into());
     }
@@ -81,7 +89,14 @@ fn wanted(settings: &Settings) -> Result<Set, String> {
             "The shortcut that erases already does something else: choose another one".into(),
         );
     }
-    Ok([main, second, correct, erase])
+    if meeting.is_some() && [main, second, correct, erase].contains(&meeting) {
+        // Set in another place than the four others: either may be the new one
+        return Err(
+            "The shortcut that records a meeting and another shortcut are the same: change one of them"
+                .into(),
+        );
+    }
+    Ok([main, second, correct, erase, meeting])
 }
 
 /// The shortcuts of saved settings. One that cannot be read counts as none,
@@ -100,13 +115,19 @@ fn saved(settings: &Settings) -> Set {
         .ok()
         .flatten()
         .filter(|erase| ![main, second, correct].contains(&Some(*erase)));
-    [main, second, correct, erase]
+    let meeting = parse(&settings.meeting_hotkey)
+        .ok()
+        .flatten()
+        .filter(|meeting| ![main, second, correct, erase].contains(&Some(*meeting)));
+    [main, second, correct, erase, meeting]
 }
 
 /// What the saved shortcut that was pressed does.
 fn action_of(settings: &Settings, pressed: &Shortcut) -> Action {
-    let [_, second, correct, erase] = saved(settings);
-    if erase.as_ref() == Some(pressed) {
+    let [_, second, correct, erase, meeting] = saved(settings);
+    if meeting.as_ref() == Some(pressed) {
+        Action::Meeting
+    } else if erase.as_ref() == Some(pressed) {
         Action::Erase
     } else if correct.as_ref() == Some(pressed) {
         Action::Correct
@@ -159,7 +180,7 @@ pub fn apply(app: &AppHandle, previous: &Settings, settings: &Settings) -> Resul
     ))
 }
 
-/// Let go of the shortcuts while the Settings window records a new one:
+/// Let go of the shortcuts while a field of the window records a new one:
 /// otherwise pressing a current combination there would start a dictation
 /// instead of reaching the field.
 pub fn pause(app: &AppHandle) {
@@ -206,6 +227,12 @@ pub fn on_event(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
         Action::Erase => {
             if pressed {
                 controller::erase_last(app);
+            }
+            return;
+        }
+        Action::Meeting => {
+            if pressed {
+                meeting::toggle(app);
             }
             return;
         }
@@ -336,7 +363,7 @@ mod tests {
             ..with("Ctrl+Alt+Space", "Ctrl+Alt+Enter")
         };
         let set = wanted(&erasing("Ctrl+Alt+Backspace")).unwrap();
-        assert!(set.iter().all(Option::is_some));
+        assert!(set[..MEETING].iter().all(Option::is_some));
         let erase = parse("Ctrl+Alt+Backspace").unwrap().unwrap();
         assert_eq!(
             action_of(&erasing("Ctrl+Alt+Backspace"), &erase),
@@ -352,6 +379,42 @@ mod tests {
             assert_eq!(set[3], None);
             let pressed = parse(taken).unwrap().unwrap();
             assert_ne!(action_of(&erasing(taken), &pressed), Action::Erase);
+        }
+    }
+
+    #[test]
+    fn the_shortcut_that_records_a_meeting_is_one_of_its_own() {
+        let recording = |meeting: &str| Settings {
+            correct_hotkey: "Ctrl+Alt+C".into(),
+            erase_hotkey: "Ctrl+Alt+Backspace".into(),
+            meeting_hotkey: meeting.into(),
+            ..with("Ctrl+Alt+Space", "Ctrl+Alt+Enter")
+        };
+        let set = wanted(&recording("Ctrl+Alt+M")).unwrap();
+        assert!(set.iter().all(Option::is_some));
+        let pressed = parse("ctrl+alt+m").unwrap().unwrap();
+        assert_eq!(
+            action_of(&recording("Ctrl+Alt+M"), &pressed),
+            Action::Meeting
+        );
+        // None by default: a meeting is never recorded by a key pressed by mistake
+        assert_eq!(wanted(&Settings::default()).unwrap()[MEETING], None);
+        let error = wanted(&recording("M")).unwrap_err();
+        assert!(error.contains("add Ctrl, Alt or Win"), "{error}");
+        for taken in [
+            "Ctrl+Alt+Space",
+            "Ctrl+Alt+Enter",
+            "ctrl+alt+c",
+            "Ctrl+Alt+Backspace",
+        ] {
+            let error = wanted(&recording(taken)).unwrap_err();
+            assert!(error.contains("are the same"), "{error}");
+            // In a file edited by hand, the four others keep what they do
+            let set = saved(&recording(taken));
+            assert!(set[..MEETING].iter().all(Option::is_some));
+            assert_eq!(set[MEETING], None);
+            let pressed = parse(taken).unwrap().unwrap();
+            assert_ne!(action_of(&recording(taken), &pressed), Action::Meeting);
         }
     }
 

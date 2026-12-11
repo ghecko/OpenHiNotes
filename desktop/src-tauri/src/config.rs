@@ -95,8 +95,9 @@ pub enum Trigger {
 pub const SAME_LANGUAGE: &str = "same";
 
 /// How many global shortcuts the settings hold: the main one, the second
-/// one, the one that corrects and the one that erases, in that order.
-pub const SHORTCUTS: usize = 4;
+/// one, the one that corrects, the one that erases and the one that records
+/// a meeting, in that order.
+pub const SHORTCUTS: usize = 5;
 
 /// Whether the server's LLM restores the user's vocabulary in a dictation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -151,6 +152,18 @@ pub struct Settings {
     pub trailing_space: bool,
     /// Top-left corner of the small window, in physical pixels. None = bottom right.
     pub widget_position: Option<(i32, i32)>,
+    /// Meeting recordings: the output whose sound is recorded (what the
+    /// others say). "*" = every output at once, a device name or part of
+    /// one, or empty = the default output of the system, followed when it
+    /// changes.
+    pub meeting_output: String,
+    /// Meeting recordings: the microphone. Same rules.
+    pub meeting_microphone: String,
+    /// Ask the server to keep the audio of a meeting next to its transcript
+    /// (the server only does when its administrator allows it)
+    pub meeting_keep_audio: bool,
+    /// Global shortcut that starts and stops a meeting recording. Empty = none.
+    pub meeting_hotkey: String,
 }
 
 impl Default for Settings {
@@ -176,6 +189,12 @@ impl Default for Settings {
             max_seconds: 300,
             trailing_space: true,
             widget_position: None,
+            // A meeting application plays where it was told to, which is
+            // often not the default output of the system
+            meeting_output: crate::meeting::session::EVERY_OUTPUT.into(),
+            meeting_microphone: String::new(),
+            meeting_keep_audio: true,
+            meeting_hotkey: String::new(),
         }
     }
 }
@@ -201,6 +220,9 @@ impl Settings {
             self.second_language.clear();
         }
         self.max_seconds = self.max_seconds.clamp(MIN_MAX_SECONDS, MAX_MAX_SECONDS);
+        self.meeting_output = self.meeting_output.trim().to_string();
+        self.meeting_microphone = self.meeting_microphone.trim().to_string();
+        self.meeting_hotkey = self.meeting_hotkey.trim().to_string();
         self
     }
 
@@ -324,6 +346,12 @@ mod tests {
         assert!(!s.second_send);
         assert!(!s.presses_enter(Trigger::Main));
         assert!(!s.presses_enter(Trigger::Second));
+        // ... and before meetings were recorded: every output, the default
+        // microphone, no shortcut
+        assert_eq!(s.meeting_output, "*");
+        assert_eq!(s.meeting_microphone, "");
+        assert_eq!(s.meeting_hotkey, "");
+        assert!(s.meeting_keep_audio);
     }
 
     #[test]

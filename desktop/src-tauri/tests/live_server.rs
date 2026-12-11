@@ -6,9 +6,14 @@
 //!
 //! The key needs the `transcribe` scope. One second of a tone is uploaded;
 //! nothing is stored on the server.
+//!
+//! One more test adds a recording to the account of the key, as the meeting
+//! recorder does: it runs only with OPENHINOTES_TEST_RECORD=1 on top of the
+//! two variables, and leaves a five-second transcription on the server.
 
-use openhinotes_dictation::api::{ApiClient, ApiError};
+use openhinotes_dictation::api::{ApiClient, ApiError, SCOPE_RECORD};
 use openhinotes_dictation::audio::Recording;
+use openhinotes_dictation::meeting::flac::FlacWriter;
 
 fn target() -> Option<(String, String)> {
     let url = std::env::var("OPENHINOTES_TEST_URL")
@@ -99,4 +104,52 @@ fn an_unreachable_server_is_reported_as_such() {
         ApiError::Network(message) => assert!(message.contains("127.0.0.1"), "{message}"),
         other => panic!("expected a network error, got {other:?}"),
     }
+}
+
+#[test]
+fn a_meeting_recording_is_added_to_the_account() {
+    let Some((url, key)) = target() else {
+        eprintln!("skipped: OPENHINOTES_TEST_URL / OPENHINOTES_TEST_KEY not set");
+        return;
+    };
+    if std::env::var("OPENHINOTES_TEST_RECORD").as_deref() != Ok("1") {
+        eprintln!("skipped: OPENHINOTES_TEST_RECORD=1 not set (this test stores a transcription)");
+        return;
+    }
+    let client = ApiClient::new(&url, &key).unwrap();
+    let identity = tauri::async_runtime::block_on(client.identity()).expect("identity");
+    let may_record = identity.scopes.iter().any(|s| s == SCOPE_RECORD);
+
+    // Five seconds of a tone, written the way a meeting is
+    let dir = std::env::temp_dir().join(format!("ohn-live-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Meeting-2026-01-02-030405.flac");
+    let mut writer = FlacWriter::create(&path).unwrap();
+    let samples: Vec<i32> = (0..5 * 16_000)
+        .map(|i| {
+            (9_000.0 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 16_000.0).sin()) as i32
+        })
+        .collect();
+    writer.write(&samples).unwrap();
+    writer.finish().unwrap();
+
+    let sent = tauri::async_runtime::block_on(client.queue_recording(&path, "fr", true));
+    if !may_record {
+        // A key made for dictation: refused, in words that say what to do
+        match sent {
+            Err(ApiError::Forbidden(message)) => {
+                println!("refused as expected: {message}");
+                assert!(message.contains("may not add recordings"), "{message}");
+            }
+            other => panic!("a key without the record scope was not refused: {other:?}"),
+        }
+        return;
+    }
+    let queued = sent.expect("the recording was not accepted");
+    println!(
+        "queued on {} as transcription {}",
+        client.base_url(),
+        queued.id
+    );
+    assert_eq!(queued.id.len(), 36, "a transcription id: {}", queued.id);
 }

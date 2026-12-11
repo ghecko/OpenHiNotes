@@ -122,6 +122,74 @@ body.widget {
   }
 }
 
+/* The second round button: records a meeting. Smaller than the microphone,
+   with a red dot that says what it does before it is ever clicked. */
+#meet {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  margin-left: -2px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--navy-raised);
+  color: var(--text-on-navy);
+  display: grid;
+  place-items: center;
+  transition: transform 0.1s ease, background 0.2s ease;
+}
+
+#meet:hover {
+  transform: scale(1.06);
+  background: #1d3363;
+}
+
+#meet:active {
+  transform: scale(0.96);
+}
+
+#meet::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--navy);
+  border-radius: 50%;
+  background: var(--red);
+}
+
+#meet .glyph {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#meet .glyph-stop {
+  display: none;
+  fill: currentColor;
+}
+
+[data-meeting='recording'] #meet {
+  background: var(--red);
+  color: #fff;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+[data-meeting='recording'] #meet::after,
+[data-meeting='recording'] #meet .glyph-people {
+  display: none;
+}
+
+[data-meeting='recording'] #meet .glyph-stop {
+  display: block;
+}
+
 #grip {
   flex: 1;
   min-width: 0;
@@ -211,6 +279,61 @@ body.widget {
   background: linear-gradient(90deg, var(--teal), var(--blue));
 }
 
+/* While a meeting is recorded: one small level per side of the conversation */
+#sources {
+  display: none;
+  gap: 10px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted-on-navy);
+}
+
+[data-view='meeting'] #sources {
+  display: flex;
+}
+
+[data-view='meeting'] #grip,
+[data-view='ready'][data-unsent='true'] #grip {
+  cursor: pointer;
+}
+
+[data-view='ready'][data-unsent='true'] #detail {
+  color: var(--amber);
+}
+
+#sources .source {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+#sources .bar {
+  flex: 1;
+  min-width: 12px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+#sources .bar span {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--teal), var(--blue));
+}
+
+#sources .source[data-kind='warning'] .name {
+  color: var(--amber);
+}
+
+#sources .source[data-kind='off'] {
+  opacity: 0.45;
+}
+
 button.small {
   flex: none;
   width: 26px;
@@ -246,7 +369,7 @@ button.small svg {
   stroke-linejoin: round;
 }
 
-/* ── Settings ─────────────────────────────────────────────────────── */
+/* ── The window with the tabs ─────────────────────────────────────── */
 
 body.settings {
   --page: #f6f8fc;
@@ -269,6 +392,49 @@ body.settings {
     --accent: #5aa2ff;
     color-scheme: dark;
   }
+}
+
+.settings .tabs {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  gap: 2px;
+  /* In line with the cards below, on a strip as wide as the window */
+  padding: 8px max(16px, calc((100% - 560px) / 2 + 16px)) 0;
+  background: var(--page);
+  border-bottom: 1px solid var(--line);
+}
+
+.settings .tabs button {
+  padding: 8px 14px 7px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 6px 6px 0 0;
+  background: none;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.settings .tabs button:hover {
+  color: var(--text);
+  border-bottom-color: var(--line);
+}
+
+.settings .tabs button[aria-selected='true'] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+/* A meeting is being recorded, whichever tab is on show */
+.settings .tabs button[data-recording='true']::after {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-left: 7px;
+  border-radius: 50%;
+  background: var(--red);
 }
 
 .settings form {
@@ -458,4 +624,106 @@ body.settings {
   margin-right: auto;
   font-size: 12px;
   color: var(--muted);
+}
+
+.settings #live-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ── The Meeting tab ──────────────────────────────────────────────── */
+
+.meeting .record-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.meeting #record {
+  min-width: 150px;
+  padding: 9px 16px;
+}
+
+.meeting[data-recording='true'] #record {
+  background: var(--red);
+  border-color: var(--red);
+  color: #fff;
+}
+
+.meeting #clock {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.meeting select {
+  width: 100%;
+}
+
+.meeting .level {
+  height: 6px;
+  margin-top: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.meeting .level span {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--teal), var(--blue));
+  transition: width 120ms linear;
+}
+
+.meeting .hint[data-kind='warning'] {
+  color: #b45309;
+}
+
+.meeting .hint[data-kind='error'] {
+  color: #b91c1c;
+}
+
+.meeting .hint:empty {
+  display: none;
+}
+
+.meeting .hint.first {
+  margin-top: 0;
+}
+
+.meeting #waiting {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.meeting #waiting li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.meeting #waiting li:first-child {
+  border-top: 0;
+}
+
+.meeting #waiting .state {
+  grid-column: 1;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.meeting #waiting .state[data-kind='error'] {
+  color: #b91c1c;
+}
+
+.meeting #waiting button {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
 }

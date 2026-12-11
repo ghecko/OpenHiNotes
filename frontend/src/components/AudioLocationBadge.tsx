@@ -1,4 +1,4 @@
-import { HardDrive, Laptop, Unplug, Upload } from 'lucide-react';
+import { HardDrive, Laptop, MonitorSpeaker, Unplug, Upload } from 'lucide-react';
 import { format } from 'date-fns';
 import { AudioLocation } from '@/utils/audioLocation';
 import { parseServerDate } from '@/utils/dates';
@@ -20,6 +20,14 @@ export function AudioLocationBadge({ location }: { location: AudioLocation }) {
       <span className={NEUTRAL} title="Recorded in the browser, not a device recording">
         <Laptop className="w-3 h-3" />
         Browser
+      </span>
+    );
+  }
+  if (location.kind === 'desktop') {
+    return (
+      <span className={NEUTRAL} title="Recorded by the desktop app during a meeting, not a device recording">
+        <MonitorSpeaker className="w-3 h-3" />
+        Desktop app
       </span>
     );
   }

@@ -1,6 +1,8 @@
 //! OpenHiNotes Dictation: a tray app that records the microphone, has the
 //! recording transcribed by an OpenHiNotes server (with a per-user API key),
-//! and types the text into whatever application has the focus.
+//! and types the text into whatever application has the focus. It also
+//! records meetings (what the computer plays and the microphone) and sends
+//! them to the same server.
 
 pub mod api;
 pub mod audio;
@@ -13,6 +15,7 @@ mod focus;
 mod history;
 mod hotkey;
 pub mod inject;
+pub mod meeting;
 mod tray;
 
 use tauri::{Manager, RunEvent, WindowEvent};
@@ -22,8 +25,11 @@ use controller::Controller;
 pub fn run() {
     let app = tauri::Builder::default()
         // Starting the app a second time only brings the first one forward
+        // (once the first one has finished starting)
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            tray::show_widget(app);
+            if app.try_state::<Controller>().is_some() {
+                tray::show_widget(app);
+            }
         }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -42,6 +48,7 @@ pub fn run() {
             commands::erase_last_text,
             commands::correct_last_text,
             commands::open_settings,
+            commands::settings_tab,
             commands::close_settings,
             commands::hide_widget,
             commands::move_widget,
@@ -53,12 +60,22 @@ pub fn run() {
             commands::forget_api_key,
             commands::test_connection,
             commands::list_microphones,
+            commands::meeting_status,
+            commands::meeting_watch,
+            commands::meeting_set_hotkey,
+            commands::meeting_toggle,
+            commands::meeting_devices,
+            commands::meeting_use_device,
+            commands::meeting_keep_audio,
+            commands::meeting_send_again,
+            commands::meeting_discard,
             commands::quit,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             let config_dir = app.path().app_config_dir()?;
             diag::start(&config_dir);
+            app.manage(meeting::Meetings::new(&config_dir));
             app.manage(Controller::new(config_dir));
 
             tray::create(&handle)?;
@@ -68,13 +85,14 @@ pub fn run() {
             let settings = handle.state::<Controller>().settings();
             let taken = hotkey::resume(&handle);
             diag!(
-                "shortcuts: main [{}] ({:?}), second [{}], correct [{}], erase [{}]; not obtained: {:?}; \
-                 output {:?}, correction {:?}",
+                "shortcuts: main [{}] ({:?}), second [{}], correct [{}], erase [{}], meeting [{}]; \
+                 not obtained: {:?}; output {:?}, correction {:?}",
                 settings.hotkey,
                 settings.hotkey_mode,
                 settings.second_hotkey,
                 settings.correct_hotkey,
                 settings.erase_hotkey,
+                settings.meeting_hotkey,
                 taken,
                 settings.output,
                 settings.correction,
@@ -93,10 +111,12 @@ pub fn run() {
                 tray::show_widget(&handle);
             }
             controller::publish(&handle);
+            // Recordings an earlier run could not send
+            meeting::send_next(&handle);
 
             // First run: there is nothing to dictate to yet
             if !handle.state::<Controller>().status().configured {
-                tray::open_settings(&handle);
+                tray::open_settings(&handle, Some("server"));
             }
             Ok(())
         })
@@ -109,18 +129,24 @@ pub fn run() {
                     tray::hide_widget(window.app_handle());
                 }
             }
+            // The window gone, and its Meeting tab with it: nobody watches
+            // the levels any more. A recording in progress goes on, the
+            // small window and the tray icon say so.
+            if window.label() == tray::SETTINGS && matches!(event, WindowEvent::Destroyed) {
+                meeting::watch(window.app_handle(), false);
+            }
         })
         .build(tauri::generate_context!())
         .expect("could not start OpenHiNotes Dictation");
 
-    app.run(|_app, event| {
-        // Closing the Settings window must not quit a tray app. Only an
+    app.run(|app, event| match event {
+        // Closing the window with the tabs must not quit a tray app. Only an
         // explicit exit (the Quit menu) carries a code.
-        if let RunEvent::ExitRequested {
+        RunEvent::ExitRequested {
             api, code: None, ..
-        } = event
-        {
-            api.prevent_exit();
-        }
+        } => api.prevent_exit(),
+        // Quitting in the middle of a meeting keeps what was recorded
+        RunEvent::Exit => meeting::shutdown(app),
+        _ => {}
     });
 }

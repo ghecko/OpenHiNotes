@@ -6,8 +6,91 @@ transcribed by your own OpenHiNotes server; nothing is stored there.
 
 Any microphone works, including a HiDock H1 or P1 plugged in over USB.
 
+It can also [record a meeting](#recording-a-meeting): what the computer plays
+and your microphone, sent to your OpenHiNotes account to be transcribed like a
+recording pulled from a HiDock.
+
 It needs an OpenHiNotes server with API keys enabled, see
 [docs/API_KEYS.md](../docs/API_KEYS.md).
+
+## Recording a meeting
+
+**Start and stop.** One click on the second round button of the small window
+(two people and a red dot, next to the microphone). Or a shortcut of your
+own, set at the bottom of the Meeting tab; or the tray menu; or the button of
+the Meeting tab. While a meeting is recorded that button is red, the small
+window shows the elapsed time and a level for each side ("Others", "You"),
+and the tray icon is red. The small window comes up by itself when a
+recording starts, so that a recording never runs without being on screen; it
+can be hidden again. A dictation still works in the middle of a meeting.
+
+Two things are recorded:
+
+- **The others: what this computer plays.** Windows gives an application that
+  asks for it a copy of everything an output plays. Nothing is installed and
+  the app is not on the path of the call: no added delay, nothing to select in
+  Teams or Zoom, and the call goes on if this app stops. This part needs
+  Windows; elsewhere only the microphone is recorded.
+- **You: the microphone.** Opened next to the meeting application, which
+  keeps using it.
+
+The **Meeting** tab of the window (the gear of the small window, or
+"Meeting recorder…" in the tray menu) has a list and a level meter for each.
+The levels are live while that tab is on show, so you can check both before a
+meeting; nothing is recorded or sent until a recording is started, and on
+another tab or with the window minimised or closed the app lets go of the
+microphone. The window can be closed during a recording: the small window and
+the tray icon show that it goes on.
+
+**Which output.** A meeting application plays where it was told to, which is
+often not the default output of Windows (the call in the headset, the system
+sounds in the loudspeakers). Out of the box the app therefore listens to
+**every output at once**: whichever one plays the call, it is in the
+recording, an output that plays nothing adds nothing, and a headset switched
+on in the middle of the meeting joins in. The tab names the output the sound
+is coming from. If the same sound plays on two outputs at once (a virtual
+cable that is also listened to in a headset, say) it would be recorded twice:
+the tab says so, pick one of them in the list. The list also has "Windows
+default, followed when it changes" and every output by name.
+
+**Which microphone.** "Windows default, followed when it changes", or a
+device by name, before or during a recording; the one in use keeps recording
+until the new one has started. A device that goes away (a headset switched
+off) leaves silence and is replaced by the default one; a preferred device
+that comes back is taken again.
+
+**What is recorded.** One file, both sources mixed, 16 kHz mono FLAC (about
+60 MB an hour), under `meetings` in the app's folder
+(`%APPDATA%\com.openhinotes.dictation`). On loudspeakers the microphone picks
+up the other people as well; with a headset the two are clean. Muting
+yourself in the meeting application does not mute the recording; the mute
+button of a headset does. The other participants see nothing: telling them is
+yours to do.
+
+**Where it goes.** When you stop, the file is sent to your server, which
+transcribes it in its queue; it then shows up in your transcriptions, marked
+"Desktop app", and the local file is removed. If the server cannot be reached
+the file stays, listed in the Meeting tab with the reason, until "Send again"
+works or you delete it; the small window says that a meeting was not sent
+until then. A recording cut short by a crash is found again at the next start
+and sent.
+
+**The key.** Adding recordings to an account is a permission of its own: the
+API key needs "May add recordings to my account", ticked when the key is
+created in OpenHiNotes (Settings > API keys). A key made for dictation only
+is refused; the Meeting tab says so, and so does **Test connection** in the
+Server tab. See [docs/API_KEYS.md](../docs/API_KEYS.md).
+
+To check the capture on a machine without the window or the server:
+
+```powershell
+cd desktop\src-tauri
+cargo test --test meeting_devices -- --ignored --nocapture
+```
+
+It lists the devices, records ten seconds of every output and of the default
+microphone, prints each second which outputs are playing and the level of
+each side, and leaves the file in the temporary folder.
 
 ## When something goes wrong
 
@@ -97,8 +180,8 @@ cargo tauri build
 
 1. In OpenHiNotes: an admin turns on **Administration > Features > API Keys**,
    then you create a key in **Settings > API keys** (one per computer).
-2. Start the app. The Settings window opens: enter the server address and the
-   key, then **Test connection** and **Save**.
+2. Start the app. Its window opens on the **Server** tab: enter the server
+   address and the key, then **Test connection** and **Save**.
 3. Windows 11 puts new tray icons in the overflow menu, and an app cannot
    move its own icon out of it. Drag the microphone icon onto the taskbar
    once (or turn it on in Settings > Personalization > Taskbar > Other system
@@ -116,6 +199,8 @@ cargo tauri build
 | Erase what was just typed | The arrow that appears in the small window, tray menu > Erase the last dictation, or its own shortcut once set in Settings |
 | Put back the terms of your vocabulary | Once turned on in Settings: its shortcut, the "A" button of the small window, or tray menu > Correct the last dictation |
 | Send a recording again after a failure | Click "Kept: click to send it again" in the small window, or tray menu > Send the kept recording again |
+| Record a meeting | The second round button of the small window, its shortcut once set in the Meeting tab, or tray menu > Record a meeting |
+| Open the window with the settings | The gear of the small window, or the tray menu |
 | Move the small window | Drag it by its text |
 | Hide the small window | Its `x`. The app stays in the tray; the shortcut keeps working |
 | Open the menu | Right click on the tray icon |
@@ -131,6 +216,11 @@ while the text is on its way, an exclamation mark for a few seconds when a
 dictation failed.
 
 ## Settings
+
+One window, four tabs. **Meeting** is described under
+[Recording a meeting](#recording-a-meeting): what it sets applies at once.
+**Dictation**, **Server** and **App** hold what follows and are saved with
+**Save**. The window opens on the tab it was left on.
 
 - **Microphone**: part of a device name. `HiDock` picks whichever HiDock is
   plugged in; if none matches, the Windows default microphone is used.

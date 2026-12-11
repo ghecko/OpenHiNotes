@@ -64,7 +64,7 @@ from app.models.user import User, UserRole
 from app.models.transcription import Transcription, TranscriptionStatus
 from app.models.resource_share import ResourceType
 from app.dependencies import get_current_user, get_current_user_or_api_key
-from app.services.api_keys import SCOPE_TRANSCRIBE
+from app.services.api_keys import SCOPE_RECORD, SCOPE_TRANSCRIBE
 from app.services.transcription import TranscriptionService
 from app.services.summary_queue import summary_queue
 from app.services.permissions import PermissionService
@@ -517,23 +517,26 @@ async def queue_transcription(
     source_kind: Optional[str] = Form(None, max_length=16),
     source_device_serial: Optional[str] = Form(None, max_length=64),
     source_device_model: Optional[str] = Form(None, max_length=32),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key(SCOPE_RECORD)),
     db: AsyncSession = Depends(get_db),
 ):
     """Upload audio file and add transcription to the background queue.
     Returns immediately with the transcription ID and queue position.
+    Open to an API key that carries the "record" scope (the meeting recorder
+    of the desktop app): the key adds the recording, it cannot read it back.
     Optional recording_type overrides auto-detection (for web uploads).
     Optional num_speakers is forwarded to the diarizer as an exact count.
     Optional review has the LLM put the vocabulary back in the transcript
     once it is there (ignored unless an admin allows reviews).
     Optional source_device_serial / source_device_model name the HiDock the
     file was pulled from; otherwise source_kind says whether the audio was
-    uploaded ("upload") or recorded in the browser ("recording")."""
+    uploaded ("upload"), recorded in the browser ("recording") or recorded
+    by the desktop app during a meeting ("desktop")."""
     source_device_serial = (source_device_serial or "").strip() or None
     source_device_model = (source_device_model or "").strip() or None
     if source_device_serial:
         source_kind = "device"
-    elif source_kind not in ("upload", "recording"):
+    elif source_kind not in ("upload", "recording", "desktop"):
         source_kind = None
     # Enforce admin keep_audio setting
     if keep_audio:

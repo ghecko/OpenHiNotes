@@ -1,4 +1,4 @@
-//! What the two windows can ask for. The API key only travels from the
+//! What the windows can ask for. The API key only travels from the
 //! Settings form to here; it is never sent back to a window.
 
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,9 @@ use crate::api::{self, ApiClient, Identity};
 use crate::audio::{self, InputDevice};
 use crate::config::{self, BadgePosition, BadgeSize, Settings, Trigger};
 use crate::controller::{self, Controller, Phase, Status};
+use crate::meeting::capture::DeviceInfo;
+use crate::meeting::session::{ME, OTHERS};
+use crate::meeting::{self, MeetingStatus};
 use crate::{badge, hotkey, inject, tray};
 
 #[tauri::command]
@@ -32,7 +35,7 @@ pub fn retry_dictation(app: AppHandle) {
     controller::retry(&app);
 }
 
-/// The Settings window is about to record a new shortcut.
+/// A field of the window is about to record a new shortcut.
 #[tauri::command]
 pub fn pause_hotkey(app: AppHandle) {
     hotkey::pause(&app);
@@ -42,6 +45,8 @@ pub fn pause_hotkey(app: AppHandle) {
 pub fn resume_hotkey(app: AppHandle) {
     let _ = hotkey::resume(&app);
     controller::publish(&app);
+    // The shortcut that records a meeting is among them
+    meeting::publish(&app);
 }
 
 /// Put the last dictation in the clipboard again.
@@ -63,9 +68,18 @@ pub fn correct_last_text(app: AppHandle) {
     controller::correct_last(&app);
 }
 
+/// Show the window. `tab`: "meeting", "dictation", "server" or "app";
+/// without one it shows the tab it was left on.
 #[tauri::command]
-pub fn open_settings(app: AppHandle) {
-    tray::open_settings(&app);
+pub fn open_settings(app: AppHandle, tab: Option<String>) {
+    tray::open_settings(&app, tab.as_deref());
+}
+
+/// The tab the window was asked to show, once: its page asks when it loads
+/// and when it is told that there is one.
+#[tauri::command]
+pub fn settings_tab() -> Option<String> {
+    tray::wanted_tab()
 }
 
 #[tauri::command]
@@ -119,7 +133,7 @@ pub struct SettingsView {
 
 fn settings_view(app: &AppHandle) -> SettingsView {
     let controller = app.state::<Controller>();
-    let [hotkey_active, second_hotkey_active, correct_hotkey_active, erase_hotkey_active] =
+    let [hotkey_active, second_hotkey_active, correct_hotkey_active, erase_hotkey_active, _] =
         controller.hotkeys_active();
     SettingsView {
         settings: controller.settings(),
@@ -153,8 +167,13 @@ pub fn save_settings(app: AppHandle, form: SettingsForm) -> Result<SettingsView,
     let previous = controller.settings();
 
     let mut settings = form.settings.cleaned();
-    // The small window's position is not part of the form
+    // The small window's position is not part of the form, nor is what the
+    // Meeting tab sets: there, a change applies at once
     settings.widget_position = previous.widget_position;
+    settings.meeting_output = previous.meeting_output.clone();
+    settings.meeting_microphone = previous.meeting_microphone.clone();
+    settings.meeting_keep_audio = previous.meeting_keep_audio;
+    settings.meeting_hotkey = previous.meeting_hotkey.clone();
     if !settings.server_url.is_empty() {
         settings.server_url = api::normalize_base_url(&settings.server_url)?;
     }
@@ -190,6 +209,8 @@ pub fn save_settings(app: AppHandle, form: SettingsForm) -> Result<SettingsView,
     }
 
     controller::publish(&app);
+    // The Meeting tab shows whether a server and a key are set
+    meeting::publish(&app);
     Ok(settings_view(&app))
 }
 
@@ -264,6 +285,76 @@ pub async fn list_microphones() -> Result<Vec<InputDevice>, String> {
     tauri::async_runtime::spawn_blocking(audio::list_input_devices)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// The small window asks when it loads, and it can load before the app has
+/// finished starting: its window is created first, and on Windows creating
+/// the next one lets its requests through. The two states are arguments so
+/// that such a request is refused instead of stopping the app; the page asks
+/// again a moment later.
+#[tauri::command]
+pub fn meeting_status(
+    app: AppHandle,
+    _controller: State<'_, Controller>,
+    _meetings: State<'_, meeting::Meetings>,
+) -> MeetingStatus {
+    meeting::status(&app)
+}
+
+/// The Meeting tab is on show (its levels are wanted) or no longer is.
+#[tauri::command]
+pub fn meeting_watch(app: AppHandle, watched: bool) {
+    meeting::watch(&app, watched);
+}
+
+/// The shortcut that starts and stops a recording, applied at once.
+#[tauri::command]
+pub fn meeting_set_hotkey(app: AppHandle, hotkey: String) -> Result<(), String> {
+    meeting::set_hotkey(&app, &hotkey)
+}
+
+#[tauri::command]
+pub fn meeting_toggle(app: AppHandle) {
+    meeting::toggle(&app);
+}
+
+/// What each source can be recorded from right now.
+#[derive(Serialize)]
+pub struct MeetingDevices {
+    output: Vec<DeviceInfo>,
+    microphone: Vec<DeviceInfo>,
+}
+
+#[tauri::command]
+pub async fn meeting_devices() -> Result<MeetingDevices, String> {
+    tauri::async_runtime::spawn_blocking(|| MeetingDevices {
+        output: meeting::capture::list(OTHERS),
+        microphone: meeting::capture::list(ME),
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// `source`: "output" or "microphone". `device` empty: the system's default.
+#[tauri::command]
+pub fn meeting_use_device(app: AppHandle, source: String, device: String) {
+    let source = if source == "output" { OTHERS } else { ME };
+    meeting::use_device(&app, source, device);
+}
+
+#[tauri::command]
+pub fn meeting_keep_audio(app: AppHandle, keep: bool) {
+    meeting::set_keep_audio(&app, keep);
+}
+
+#[tauri::command]
+pub fn meeting_send_again(app: AppHandle) {
+    meeting::send_again(&app);
+}
+
+#[tauri::command]
+pub fn meeting_discard(app: AppHandle, file: String) {
+    meeting::discard(&app, &file);
 }
 
 #[tauri::command]
