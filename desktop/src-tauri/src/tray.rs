@@ -7,22 +7,28 @@ use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    include_image, AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    include_image, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
-use crate::config::{OutputMode, TrayClick, Trigger};
+use crate::config::{OutputMode, TrayClick, Trigger, WidgetStyle};
 use crate::controller::{self, Controller, Phase, Status};
-use crate::{history, inject, meeting};
+use crate::{history, inject, meeting, widget};
 
 pub const WIDGET: &str = "widget";
 /// The window with the tabs: Meeting, Dictation, Server, App
 pub const SETTINGS: &str = "settings";
-const TRAY: &str = "main";
+pub const TRAY: &str = "main";
 
+// A microphone is a dictation: dark when idle, red while recording, amber
+// while its text is on its way. Two people on red are a meeting being
+// recorded; a dictation in the middle of one keeps its microphone and gains
+// a recording dot in the corner.
 const ICON_IDLE: Image<'static> = include_image!("icons/tray-idle.png");
 const ICON_RECORDING: Image<'static> = include_image!("icons/tray-recording.png");
 const ICON_BUSY: Image<'static> = include_image!("icons/tray-busy.png");
+const ICON_MEETING: Image<'static> = include_image!("icons/tray-meeting.png");
+const ICON_RECORDING_MEETING: Image<'static> = include_image!("icons/tray-recording-meeting.png");
+const ICON_BUSY_MEETING: Image<'static> = include_image!("icons/tray-busy-meeting.png");
 
 /// Set while the window is being created, so a second click during that
 /// time does not start a second one.
@@ -140,19 +146,42 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 }
             }
         })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
-            } = event
-            {
+            } => {
                 let app = tray.app_handle();
-                match app.state::<Controller>().settings().tray_click {
+                let settings = app.state::<Controller>().settings();
+                if settings.widget_style == WidgetStyle::Hover {
+                    // The bar lives in the icon: a click brings it out like
+                    // the mouse staying on it does (and is the way to it
+                    // where the system does not say that the mouse is there)
+                    widget::peek(app, widget::GLANCE);
+                    return;
+                }
+                match settings.tray_click {
                     TrayClick::Widget => toggle_widget(app),
                     TrayClick::Dictate => controller::toggle(app, Trigger::Main),
                 }
             }
+            // The mouse is over the icon: with the small window set to come
+            // up for that, it does (Windows and macOS say so, Linux does not)
+            TrayIconEvent::Enter { rect, .. } => {
+                let position = rect.position.to_physical::<i32>(1.0);
+                let size = rect.size.to_physical::<u32>(1.0);
+                widget::tray_entered(
+                    tray.app_handle(),
+                    widget::Rect {
+                        x: position.x,
+                        y: position.y,
+                        width: size.width as i32,
+                        height: size.height as i32,
+                    },
+                );
+            }
+            _ => {}
         })
         .build(app)?;
 
@@ -184,24 +213,62 @@ pub fn refresh_meeting(app: &AppHandle, recording: bool) {
     refresh_icon(app, &app.state::<Controller>().status());
 }
 
-/// The icon and its tooltip: a dictation in progress comes first, then a
-/// meeting being recorded.
+/// One of the six icons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Icon {
+    Idle,
+    Recording,
+    Busy,
+    Meeting,
+    RecordingMeeting,
+    BusyMeeting,
+}
+
+/// The icon and the tooltip for what the app is doing: a dictation, the
+/// recording of a meeting, or both at once.
+fn icon_for(phase: Phase, correcting: bool, meeting: bool) -> (Icon, &'static str) {
+    match (phase, meeting) {
+        (Phase::Idle, false) => (Icon::Idle, "OpenHiNotes Dictation"),
+        (Phase::Idle, true) => (Icon::Meeting, "OpenHiNotes Dictation: recording a meeting"),
+        (Phase::Recording, false) => (Icon::Recording, "OpenHiNotes Dictation: recording"),
+        (Phase::Recording, true) => (
+            Icon::RecordingMeeting,
+            "OpenHiNotes Dictation: dictating, and recording a meeting",
+        ),
+        (Phase::Transcribing, false) if correcting => {
+            (Icon::Busy, "OpenHiNotes Dictation: correcting")
+        }
+        (Phase::Transcribing, false) => (Icon::Busy, "OpenHiNotes Dictation: transcribing"),
+        (Phase::Transcribing, true) if correcting => (
+            Icon::BusyMeeting,
+            "OpenHiNotes Dictation: correcting, and recording a meeting",
+        ),
+        (Phase::Transcribing, true) => (
+            Icon::BusyMeeting,
+            "OpenHiNotes Dictation: transcribing, and recording a meeting",
+        ),
+    }
+}
+
 fn refresh_icon(app: &AppHandle, status: &Status) {
     let meeting = app
         .try_state::<meeting::Meetings>()
         .is_some_and(|meetings| meetings.is_recording());
-    let (icon, tooltip) = match status.phase {
-        Phase::Idle if meeting => (ICON_RECORDING, "OpenHiNotes Dictation: recording a meeting"),
-        Phase::Idle => (ICON_IDLE, "OpenHiNotes Dictation"),
-        Phase::Recording => (ICON_RECORDING, "OpenHiNotes Dictation: recording"),
-        Phase::Transcribing if status.correcting => {
-            (ICON_BUSY, "OpenHiNotes Dictation: correcting")
-        }
-        Phase::Transcribing => (ICON_BUSY, "OpenHiNotes Dictation: transcribing"),
+    let (icon, tooltip) = icon_for(status.phase, status.correcting, meeting);
+    let image = match icon {
+        Icon::Idle => ICON_IDLE,
+        Icon::Recording => ICON_RECORDING,
+        Icon::Busy => ICON_BUSY,
+        Icon::Meeting => ICON_MEETING,
+        Icon::RecordingMeeting => ICON_RECORDING_MEETING,
+        Icon::BusyMeeting => ICON_BUSY_MEETING,
     };
+    // Where the small window comes up when the mouse is over the icon, the
+    // tooltip of the system would come up too, on top of it
+    let tooltip = (status.widget_style != WidgetStyle::Hover).then_some(tooltip);
     if let Some(tray) = app.tray_by_id(TRAY) {
-        let _ = tray.set_icon(Some(icon));
-        let _ = tray.set_tooltip(Some(tooltip));
+        let _ = tray.set_icon(Some(image));
+        let _ = tray.set_tooltip(tooltip);
     }
 }
 
@@ -267,7 +334,7 @@ fn show_recent(menu: &TrayMenu, labels: Vec<String>) {
     shown.truncate(count);
 }
 
-fn refresh_widget_item(app: &AppHandle) {
+pub fn refresh_widget_item(app: &AppHandle) {
     let visible = widget(app)
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false);
@@ -284,21 +351,14 @@ pub fn widget(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(WIDGET)
 }
 
+/// Show the small window: where and how depends on its style (a bar or a
+/// bubble where it was left, or the bar next to the tray icon for a moment).
 pub fn show_widget(app: &AppHandle) {
-    place_widget(app);
-    if let Some(window) = widget(app) {
-        let _ = window.show();
-        // It may have slipped behind another always-on-top window
-        let _ = window.set_always_on_top(true);
-    }
-    refresh_widget_item(app);
+    widget::show_now(app);
 }
 
 pub fn hide_widget(app: &AppHandle) {
-    if let Some(window) = widget(app) {
-        let _ = window.hide();
-    }
-    refresh_widget_item(app);
+    widget::hide_now(app);
 }
 
 pub fn toggle_widget(app: &AppHandle) {
@@ -309,63 +369,6 @@ pub fn toggle_widget(app: &AppHandle) {
         hide_widget(app);
     } else {
         show_widget(app);
-    }
-}
-
-/// Put the small window where the user left it, or in the bottom right
-/// corner of the main screen, above the taskbar.
-pub fn place_widget(app: &AppHandle) {
-    let Some(window) = widget(app) else { return };
-    let saved = app.state::<Controller>().settings().widget_position;
-    let size = window
-        .outer_size()
-        .map(|s| (s.width as i32, s.height as i32))
-        .unwrap_or((360, 64));
-    let monitors = window.available_monitors().unwrap_or_default();
-
-    // A saved position only counts if that spot is still on a screen (the
-    // second monitor may be gone today)
-    let on_a_screen = |(x, y): (i32, i32)| {
-        monitors.iter().any(|m| {
-            let (p, s) = (m.position(), m.size());
-            x + size.0 / 2 >= p.x
-                && x + size.0 / 2 < p.x + s.width as i32
-                && y >= p.y
-                && y + size.1 / 2 < p.y + s.height as i32
-        })
-    };
-    // ... and the window may be wider than when it was left against an edge
-    let inside = |(x, y): (i32, i32)| {
-        let screen = monitors.iter().find(|m| {
-            let (p, s) = (m.position(), m.size());
-            x + size.0 / 2 >= p.x && x + size.0 / 2 < p.x + s.width as i32
-        });
-        match screen {
-            Some(m) => {
-                let (p, s) = (m.position(), m.size());
-                (x.min(p.x + s.width as i32 - size.0).max(p.x), y)
-            }
-            None => (x, y),
-        }
-    };
-    let position = match saved.filter(|&p| on_a_screen(p)) {
-        Some(p) => Some(inside(p)),
-        None => window
-            .primary_monitor()
-            .ok()
-            .flatten()
-            .or_else(|| monitors.first().cloned())
-            .map(|m| {
-                let area = m.work_area();
-                let margin = (16.0 * m.scale_factor()) as i32;
-                (
-                    area.position.x + area.size.width as i32 - size.0 - margin,
-                    area.position.y + area.size.height as i32 - size.1 - margin,
-                )
-            }),
-    };
-    if let Some((x, y)) = position {
-        let _ = window.set_position(PhysicalPosition::new(x, y));
     }
 }
 
@@ -419,4 +422,40 @@ pub fn open_settings(app: &AppHandle, tab: Option<&str>) {
             eprintln!("Could not open the window: {error}");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_icon_says_what_is_being_recorded() {
+        let icon = |phase, meeting| icon_for(phase, false, meeting).0;
+        assert_eq!(icon(Phase::Idle, false), Icon::Idle);
+        assert_eq!(icon(Phase::Recording, false), Icon::Recording);
+        assert_eq!(icon(Phase::Transcribing, false), Icon::Busy);
+        // A meeting alone has its own icon; a dictation in the middle of
+        // one keeps the microphone of its state, with the mark of the meeting
+        assert_eq!(icon(Phase::Idle, true), Icon::Meeting);
+        assert_eq!(icon(Phase::Recording, true), Icon::RecordingMeeting);
+        assert_eq!(icon(Phase::Transcribing, true), Icon::BusyMeeting);
+    }
+
+    #[test]
+    fn the_tooltip_names_both_when_both_run() {
+        let tooltip = |phase, correcting, meeting| icon_for(phase, correcting, meeting).1;
+        assert_eq!(tooltip(Phase::Idle, false, false), "OpenHiNotes Dictation");
+        assert!(tooltip(Phase::Idle, false, true).ends_with("recording a meeting"));
+        assert!(
+            tooltip(Phase::Recording, false, true).contains("dictating, and recording a meeting")
+        );
+        assert!(tooltip(Phase::Transcribing, false, true).contains("transcribing, and recording"));
+        assert!(tooltip(Phase::Transcribing, true, true).contains("correcting, and recording"));
+        assert!(tooltip(Phase::Transcribing, true, false).ends_with("correcting"));
+        // The meeting is never left out of it
+        for phase in [Phase::Idle, Phase::Recording, Phase::Transcribing] {
+            assert!(tooltip(phase, false, true).contains("meeting"));
+            assert!(!tooltip(phase, false, false).contains("meeting"));
+        }
+    }
 }

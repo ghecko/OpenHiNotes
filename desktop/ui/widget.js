@@ -3,11 +3,19 @@
 // and no dictation has anything to show, the two lines are the meeting's: its
 // time and the level of each side.
 // It never takes the keyboard focus, so everything here is mouse only.
+//
+// The window always has the size of the bar, and is see-through. Set to be a
+// bubble (settings), only the microphone is drawn until the mouse is over it
+// or there is something to read: the bar then rolls out of the bubble, and
+// rolls back into it a moment after the mouse has left. Set to stay in the
+// tray icon, the bar is drawn coming out of the icon and going back into it.
+// The moves themselves are in style.css; this file says when.
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const body = document.body;
+const shell = document.querySelector('.shell');
 const mic = document.getElementById('mic');
 const grip = document.getElementById('grip');
 const title = document.getElementById('title');
@@ -53,6 +61,39 @@ let meetingSaid = '';
 let meetingTimer = null;
 let lastMeetClick = 0;
 
+/** The mouse has to stay this long on the bubble before it opens: a pointer that only passes does not open it */
+const OPEN_AFTER = 120;
+/** How long the bar stays open once the mouse has left it */
+const FOLD_AFTER = 800;
+/** How long it opens by itself when a meeting recording starts or stops */
+const NEWS_MS = 4000;
+/** The time the bar takes to roll back into the bubble (the transition in style.css, with a little to spare) */
+const ROLL_MS = 280;
+/** The bar has to be open under the mouse this long for what it says to count as read */
+const READ_AFTER = 900;
+/** The time the bar takes to come out of the tray icon, and to go back into it (the animations in style.css) */
+const ARRIVE_MS = 340;
+const LEAVE_MS = 180;
+/** The window is cut down to the bubble now: what the app last answered */
+let folded = false;
+/** The style the window was last shaped for: null until the app has answered once */
+let shapedFor = null;
+let morphing = false;
+/** How many more times the app is asked again when it does not answer what the window is */
+let shapeTries = 20;
+let hovering = false;
+let hoverSince = 0;
+/** There is something to read until then: the bar stays open */
+let freshUntil = 0;
+let settleTimer = null;
+/** Something went wrong and has not been read yet: the rim of the bubble says so */
+let unread = false;
+/** The meetings that were not sent, as last counted: one more is something new to read */
+let unsentBefore = 0;
+/** The bar that lives in the tray icon: 'away', 'arriving', 'here' or 'leaving' */
+let presence = 'away';
+let presenceTimer = null;
+
 function clock(seconds) {
   const whole = Math.floor(seconds);
   const pad = (n) => String(n).padStart(2, '0');
@@ -72,6 +113,158 @@ function setMark(name, value) {
   if (body.dataset[name] !== value) body.dataset[name] = value;
 }
 
+/** How the window stays out of the way: 'bar', 'bubble' or 'hover'. */
+function style() {
+  return (status && status.widget_style) || 'bar';
+}
+
+/** Whether the bubble has a reason to be open as the bar. */
+function wantsOpen() {
+  const now = Date.now();
+  if (drag) return true;
+  if (hovering && now - hoverSince >= OPEN_AFTER) return true;
+  // A dictation shows its time and its level; with no server yet there is something to do
+  if (status.phase !== 'idle' || !status.configured) return true;
+  if (meeting && meeting.sending) return true;
+  return now < freshUntil;
+}
+
+const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+const wantsFolded = () => style() === 'bubble' && !wantsOpen();
+
+/** Draw what should be drawn now: the bubble alone, or the bar.
+ *
+ * The window does not move for this. While only the bubble is drawn, the app
+ * lets the mouse through the rest of the window: so the app is asked for the
+ * whole window before the bar rolls out, and told only once it has rolled back in. */
+async function morph() {
+  if (morphing || !status) return;
+  morphing = true;
+  try {
+    for (;;) {
+      const target = wantsFolded();
+      if (target === folded && shapedFor === style()) break;
+      if (target && shapedFor !== null) {
+        setMark('folded', 'true');
+        await pause(ROLL_MS);
+        if (!wantsFolded()) {
+          // The mouse came back while the bar was rolling up
+          setMark('folded', 'false');
+          continue;
+        }
+      }
+      let shape = null;
+      try {
+        shape = await invoke('widget_fold', { folded: target });
+      } catch {
+        // Asked before the app has finished starting
+      }
+      if (!shape) {
+        setMark('folded', String(folded));
+        // Asked again in a moment; and if the app never says, the bar is drawn as it is
+        // rather than not at all
+        if (shapeTries > 0) {
+          shapeTries -= 1;
+          setTimeout(settle, 250);
+        } else {
+          body.classList.remove('unshaped');
+        }
+        break;
+      }
+      shapeTries = 20;
+      folded = shape.folded;
+      shapedFor = style();
+      setMark('side', shape.side);
+      setMark('folded', String(folded));
+      if (body.classList.contains('unshaped')) {
+        // The first time, what is drawn is simply there: nothing rolls
+        // (reading a size makes the page take the marks in before it may move again)
+        void shell.offsetWidth;
+        body.classList.remove('unshaped');
+      }
+      if (folded !== target) break;
+    }
+  } finally {
+    morphing = false;
+  }
+}
+
+/** The meetings that are still on this computer because sending them failed. */
+const unsentCount = () => (meeting ? meeting.waiting.filter((entry) => entry.error).length : 0);
+
+/** Write down whether there is something that went wrong and has not been read. */
+function markUnread() {
+  // Nothing is wrong any more: there is nothing left to have read
+  const wrong = body.dataset.view === 'error' || Boolean(meetingNote?.isError) || unsentCount() > 0;
+  if (!wrong) unread = false;
+  setMark('unread', String(unread));
+}
+
+/** What went wrong counts as read once the bar has been open under the mouse for a moment: the rim of the bubble goes back to plain. */
+function read() {
+  if (!unread || !hovering || body.dataset.folded === 'true') return;
+  if (Date.now() - hoverSince < READ_AFTER) return;
+  unread = false;
+  markUnread();
+}
+
+/** Something that decides between bubble and bar changed: look again now, and when what keeps the bar open runs out. */
+function settle() {
+  clearTimeout(settleTimer);
+  if (!status) return;
+  const now = Date.now();
+  const later = [];
+  if (style() === 'bubble') later.push(freshUntil, hovering ? hoverSince + OPEN_AFTER : 0);
+  if (unread && hovering) later.push(hoverSince + READ_AFTER);
+  const next = later.filter((time) => time > now);
+  if (next.length) settleTimer = setTimeout(settle, Math.min(...next) - now + 10);
+  read();
+  morph();
+}
+
+function setPresence(next) {
+  presence = next;
+  setMark('presence', next);
+}
+
+/** The bar that lives in the tray icon is coming out of it, or going back into it: x and y say where the icon is from the bar. */
+function onPresence({ here, x, y }) {
+  body.style.setProperty('--from-x', `${Math.round(x * 100)}%`);
+  body.style.setProperty('--from-y', `${Math.round(y * 100)}%`);
+  if (here) {
+    if (presence === 'here' || presence === 'arriving') return;
+    clearTimeout(presenceTimer);
+    setPresence('arriving');
+    presenceTimer = setTimeout(() => setPresence('here'), ARRIVE_MS);
+  } else {
+    // The window is about to be hidden, and does not say that the mouse left it
+    hovering = false;
+    if (presence === 'away' || presence === 'leaving') return;
+    clearTimeout(presenceTimer);
+    setPresence('leaving');
+    presenceTimer = setTimeout(() => setPresence('away'), LEAVE_MS);
+  }
+}
+
+/** The app says which way the window stays out of the way: in the tray icon, the bar is away until the app says otherwise. */
+function onStyle(before) {
+  setMark('style', style());
+  if (style() !== 'hover' || before === 'hover') return;
+  clearTimeout(presenceTimer);
+  setPresence('away');
+  invoke('widget_presence')
+    .then((now) => {
+      if (style() === 'hover' && now.here) onPresence(now);
+    })
+    .catch(() => {});
+}
+
+/** There is something to read: the bar stays open for it. */
+function fresh(milliseconds) {
+  freshUntil = Math.max(freshUntil, Date.now() + milliseconds);
+  settle();
+}
+
 const RETRY_HINT = 'Kept: click to send it again';
 /** After the state, when Enter follows the text (second shortcut set to send). */
 const enterMark = () => (status.enter ? ' + Enter' : '');
@@ -80,7 +273,7 @@ const enterMark = () => (status.enter ? ' + Enter' : '');
 function renderReady() {
   setMark('view', 'ready');
   setLine(title, 'Ready');
-  const unsent = meeting ? meeting.waiting.filter((entry) => entry.error).length : 0;
+  const unsent = unsentCount();
   setMark('unsent', String(unsent > 0 && !status.can_retry));
   if (status.can_retry) {
     // A recording whose text never came back is not forgotten
@@ -131,6 +324,11 @@ function renderMeeting() {
 
 /** No dictation has anything to show: the meeting recorder has the two lines, or the window says "Ready". */
 function renderRest() {
+  drawRest();
+  markUnread();
+}
+
+function drawRest() {
   resting = true;
   setMark('about', '');
   if (meeting?.recording) {
@@ -193,25 +391,42 @@ function renderMeet() {
 }
 
 function onMeeting(next) {
+  const before = meeting;
   meeting = next;
   renderMeet();
+  // One more meeting that could not be sent is something new to read
+  const unsent = unsentCount();
+  if (unsent > unsentBefore) unread = true;
+  unsentBefore = unsent;
   const said = meeting.message || '';
   if (said !== meetingSaid) {
     meetingSaid = said;
     clearTimeout(meetingTimer);
     meetingNote = said ? { text: said, isError: meeting.is_error } : null;
+    if (meetingNote?.isError) unread = true;
     if (meetingNote && !meetingNote.isError) {
       meetingTimer = setTimeout(() => {
         meetingNote = null;
         if (resting) renderRest();
       }, RESULT_MS);
     }
+    if (meetingNote) fresh(meetingNote.isError ? RESULT_MS * 2 : RESULT_MS);
   }
   if (status && resting) renderRest();
+  else markUnread();
+  // A recording that starts or stops is worth a look, a sending that ends lets the bubble fold
+  const changed = !before || before.recording !== meeting.recording || before.sending !== meeting.sending;
+  if (before && before.recording !== meeting.recording) fresh(NEWS_MS);
+  else if (changed) settle();
 }
 
 function render(previous) {
   if (!status) return;
+  draw(previous);
+  markUnread();
+}
+
+function draw(previous) {
   clearTimeout(resultTimer);
   resting = false;
   setMark('about', '');
@@ -228,7 +443,8 @@ function render(previous) {
   }
   // Only while the last dictation is still where its words can be replaced
   fix.hidden = !status.correctable;
-  if (!previous || previous.result !== status.result) resultOver = false;
+  const isNew = !previous || previous.result !== status.result;
+  if (isNew) resultOver = false;
 
   if (status.phase === 'recording') {
     // "Recording" only shows once the microphone really delivers audio
@@ -262,6 +478,10 @@ function render(previous) {
     setLine(title, status.message, status.message);
     setLine(detail, status.can_retry ? RETRY_HINT : '');
     if (meeting?.recording) restAfter(RESULT_MS * 2);
+    if (isNew) {
+      unread = true;
+      fresh(RESULT_MS * 2);
+    }
     return;
   }
   if (resultOver) {
@@ -278,6 +498,7 @@ function render(previous) {
     setLine(title, `${label}${enterMark()}`, status.correction_error || '');
     setLine(detail, status.last_text || '', 'Click to copy this text again');
     restAfter(RESULT_MS);
+    if (isNew) fresh(RESULT_MS);
     return;
   }
   if (status.message) {
@@ -287,6 +508,7 @@ function render(previous) {
     setLine(title, head, status.message);
     setLine(detail, status.can_retry ? RETRY_HINT : rest.join(': ') || status.hotkey || '', status.message);
     restAfter(RESULT_MS);
+    if (isNew) fresh(RESULT_MS);
     return;
   }
   renderRest();
@@ -315,7 +537,13 @@ undo.addEventListener('click', () => invoke('erase_last_text'));
 fix.addEventListener('click', () => invoke('correct_last_text'));
 // The window opens on the tab it was left on
 document.getElementById('settings').addEventListener('click', () => invoke('open_settings', { tab: null }));
-document.getElementById('hide').addEventListener('click', () => invoke('hide_widget'));
+document.getElementById('hide').addEventListener('click', () => {
+  // A hidden window is not told that the mouse has left it: a bubble would come back as the bar
+  hovering = false;
+  invoke('hide_widget')
+    .catch(() => {})
+    .finally(settle);
+});
 
 // Dragging: the window has no title bar, so the text area is the handle. The
 // moves are added up and sent once per frame.
@@ -356,12 +584,23 @@ function endDrag(event) {
   drag = null;
   body.classList.remove('dragging');
   if (grip.hasPointerCapture(event.pointerId)) grip.releasePointerCapture(event.pointerId);
+  // The pointer is on the bar: a bubble does not fold under it
+  hovering = true;
+  hoverSince = Date.now() - OPEN_AFTER;
   if (wasClick) {
     onGripClick();
     return;
   }
-  const settle = dx || dy ? invoke('move_widget', { dx, dy }) : Promise.resolve();
-  settle.finally(() => invoke('widget_moved'));
+  const lastMove = dx || dy ? invoke('move_widget', { dx, dy }) : Promise.resolve();
+  lastMove
+    .catch(() => {})
+    .then(() => invoke('widget_moved'))
+    .then((side) => {
+      // A bubble dragged across the middle of the screen opens the other way
+      if (side) setMark('side', side);
+    })
+    .catch(() => {})
+    .finally(settle);
 }
 
 grip.addEventListener('pointerup', endDrag);
@@ -370,6 +609,9 @@ grip.addEventListener('pointercancel', endDrag);
 function onGripClick() {
   if (!status || status.phase !== 'idle') return;
   const view = body.dataset.view;
+  // Clicked: read
+  unread = false;
+  markUnread();
   if (body.dataset.about === 'meeting') {
     // The recording in progress, or what became of the last one: the
     // Meeting tab has the devices and the recordings that were not sent
@@ -396,13 +638,38 @@ function onGripClick() {
 // A right click would open the browser's own menu
 window.addEventListener('contextmenu', (event) => event.preventDefault());
 
-listen('status', (event) => {
-  const previous = status;
-  status = event.payload;
-  render(previous);
+// Where the mouse is decides when a bubble opens and folds: the window never
+// has the keyboard focus, so there is no focus to lose. Only what is drawn
+// counts: the see-through rest of the window is not the bubble.
+function mouseIsOver() {
+  if (hovering) return;
+  hovering = true;
+  hoverSince = Date.now();
+  settle();
+}
+shell.addEventListener('mouseenter', mouseIsOver);
+shell.addEventListener('mousemove', mouseIsOver);
+shell.addEventListener('mouseleave', () => {
+  hovering = false;
+  // Time to come back, before the bar folds. A bubble the pointer only
+  // passed over stays a bubble.
+  if (body.dataset.folded === 'true') settle();
+  else fresh(FOLD_AFTER);
 });
+
+/** A new state of the app: what it says, and which way the window stays out of the way. */
+function onStatus(next) {
+  const previous = status;
+  status = next;
+  onStyle(previous ? previous.widget_style || 'bar' : null);
+  render(previous);
+  settle();
+}
+
+listen('status', (event) => onStatus(event.payload));
 listen('level', (event) => onLevel(event.payload));
 listen('meeting', (event) => onMeeting(event.payload));
+listen('widget-presence', (event) => onPresence(event.payload));
 
 // This window exists before the app has finished starting: a request that
 // comes too early is refused, and what the app sends while it starts is
@@ -417,9 +684,7 @@ function ask(command, use, tries = 20) {
 
 ask('get_status', (current) => {
   // Something newer may have arrived meanwhile
-  if (status) return;
-  status = current;
-  render();
+  if (!status) onStatus(current);
 });
 ask('meeting_status', (current) => {
   if (!meeting) onMeeting(current);

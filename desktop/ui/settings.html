@@ -232,12 +232,36 @@
       <div class="panel" id="panel-app" role="tabpanel" aria-labelledby="tab-app" hidden>
         <section>
           <h2>App</h2>
-          <fieldset>
-            <label class="choice"><input type="radio" name="tray-click" value="widget" /> Clicking the tray icon shows or hides the small window</label>
-            <label class="choice"><input type="radio" name="tray-click" value="dictate" /> Clicking the tray icon starts or stops a dictation</label>
+          <label id="widget-where-title">The small window</label>
+          <fieldset aria-labelledby="widget-where-title">
+            <label class="choice"><input type="radio" name="widget-where" value="screen" /> Stays on screen</label>
+            <div class="under" id="on-screen">
+              <fieldset aria-label="Its shape">
+                <label class="choice"><input type="radio" name="widget-shape" value="bar" /> As a bar</label>
+                <label class="choice"><input type="radio" name="widget-shape" value="bubble" /> As a bubble: the bar rolls out of it under the mouse</label>
+              </fieldset>
+              <p class="hint" id="bubble-hint">
+                The bubble is the microphone alone. The bar also rolls out by itself while there is something to read
+                (a dictation in progress, its text, an error), and rolls back in a moment after the mouse has left. A
+                red rim says that a meeting is being recorded, an amber one that something went wrong: it goes once
+                you have had the bar open under the mouse.
+              </p>
+              <label class="choice"><input type="checkbox" id="show-at-startup" /> Show it when the app starts</label>
+              <p class="hint">Off: only the tray icon, until you ask for the window there.</p>
+              <label id="tray-click-title">A click on the tray icon</label>
+              <fieldset aria-labelledby="tray-click-title">
+                <label class="choice"><input type="radio" name="tray-click" value="widget" /> Shows or hides the small window</label>
+                <label class="choice"><input type="radio" name="tray-click" value="dictate" /> Starts or stops a dictation</label>
+              </fieldset>
+            </div>
+            <label class="choice"><input type="radio" name="widget-where" value="tray" /> Stays in the tray icon, and comes out of it when the mouse is over the icon</label>
+            <div class="under" id="in-tray">
+              <p class="hint">
+                The bar goes back into the icon once the mouse has left both. A click on the icon brings it out too,
+                and the icon itself says what the app is doing: keep it on the taskbar, not among the hidden icons.
+              </p>
+            </div>
           </fieldset>
-          <label class="choice"><input type="checkbox" id="show-at-startup" /> Show the small window when the app starts</label>
-          <p class="hint">Off: only the tray icon, until you click it.</p>
           <label class="choice"><input type="checkbox" id="pointer-badge" /> Show a mark against the mouse pointer during a dictation</label>
           <p class="hint">Red and moving with your voice while recording, spinning while the text is on its way. It follows the pointer and lets clicks through.</p>
           <label for="pointer-badge-position">Where the mark sits</label>
