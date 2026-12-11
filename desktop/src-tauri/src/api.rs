@@ -1,7 +1,10 @@
-//! Client for the two OpenHiNotes routes an API key may call:
-//! `GET /api/api-keys/current` and `POST /api/transcriptions/oneshot`.
+//! Client for the OpenHiNotes routes an API key may call:
+//! `GET /api/api-keys/current`, `POST /api/transcriptions/oneshot` (and its
+//! `/correct`), and `POST /api/transcriptions/queue` for a key that may add
+//! recordings to the account.
 
 use std::fmt;
+use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +16,11 @@ const IDENTITY_TIMEOUT: Duration = Duration::from_secs(20);
 const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(300);
 /// The server gives its LLM 30 seconds to check a text
 pub const CORRECT_TIMEOUT: Duration = Duration::from_secs(35);
+/// An hour of meeting is some 60 MB: this is for a slow line, the server
+/// answers as soon as it has the file
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// The scope a key needs to add a recording to its owner's account
+pub const SCOPE_RECORD: &str = "record";
 
 /// What a key is and whose it is (`GET /api/api-keys/current`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -32,6 +40,12 @@ pub struct Identity {
 pub struct Transcript {
     pub text: String,
     pub language: Option<String>,
+}
+
+/// A recording the server took and put in its transcription queue.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Queued {
+    pub id: String,
 }
 
 /// A dictated text after the server restored the user's vocabulary in it.
@@ -240,6 +254,62 @@ impl ApiClient {
         })?;
         response
             .json::<Corrected>()
+            .await
+            .map_err(|_| self.not_openhinotes())
+    }
+
+    /// Add a recording to the account of the key's owner: the server
+    /// transcribes it in the background and keeps the transcript, like a
+    /// recording pulled from a HiDock. The file is read as it is sent, not
+    /// loaded in memory. `language` empty = let the server detect it.
+    pub async fn queue_recording(
+        &self,
+        path: &Path,
+        language: &str,
+        keep_audio: bool,
+    ) -> Result<Queued, ApiError> {
+        let unreadable = |e: std::io::Error| {
+            ApiError::Unexpected(format!("Could not read {}: {e}", path.display()))
+        };
+        let file = reqwest::multipart::Part::file(path)
+            .await
+            .map_err(unreadable)?
+            .mime_str("audio/flac")
+            .map_err(|e| ApiError::Unexpected(e.to_string()))?;
+        let mut form = reqwest::multipart::Form::new()
+            .part("file", file)
+            .text("source_kind", "desktop")
+            .text("keep_audio", if keep_audio { "true" } else { "false" });
+        if !language.is_empty() {
+            form = form.text("language", language.to_string());
+        }
+        let response = self
+            .http
+            .post(format!("{}/api/transcriptions/queue", self.base))
+            .bearer_auth(&self.key)
+            .multipart(form)
+            .timeout(UPLOAD_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| self.network_error(e))?;
+        let response = check(response).await.map_err(|error| match error {
+            // The server's own words ("API keys are not accepted on this
+            // endpoint", "... does not have the 'record' scope") do not say
+            // what to do about it
+            ApiError::Forbidden(detail)
+                if detail.contains("not accepted") || detail.contains(SCOPE_RECORD) =>
+            {
+                ApiError::Forbidden(
+                    "This API key may not add recordings to your account. Create one that \
+                     allows it in OpenHiNotes (Settings, API keys), on a server that has \
+                     the meeting recorder."
+                        .into(),
+                )
+            }
+            other => other,
+        })?;
+        response
+            .json::<Queued>()
             .await
             .map_err(|_| self.not_openhinotes())
     }

@@ -29,9 +29,12 @@ export const apiKeysApi = {
     return apiClient.get<ApiKey[]>('/api-keys');
   },
 
-  /** `expiresInDays` null = the key never expires. */
-  async create(name: string, expiresInDays: number | null): Promise<CreatedApiKey> {
-    return apiClient.post<CreatedApiKey>('/api-keys', { name, expires_in_days: expiresInDays });
+  /**
+   * `expiresInDays` null = the key never expires. `scopes` omitted = what
+   * the server gives by default (dictation: audio in, text out, nothing kept).
+   */
+  async create(name: string, expiresInDays: number | null, scopes?: string[]): Promise<CreatedApiKey> {
+    return apiClient.post<CreatedApiKey>('/api-keys', { name, expires_in_days: expiresInDays, scopes });
   },
 
   async revoke(id: string): Promise<void> {

@@ -15,9 +15,13 @@ function isExpired(key: ApiKey): boolean {
   return key.expires_at !== null && parseServerDate(key.expires_at).getTime() <= Date.now();
 }
 
-/** "Created Dec 3, 2026 · Last used 2 hours ago · Expires Mar 3, 2027" */
+/** The scope that lets a key add recordings to the account (the meeting recorder of the desktop app). */
+const SCOPE_RECORD = 'record';
+
+/** "Adds recordings · Created Dec 3, 2026 · Last used 2 hours ago · Expires Mar 3, 2027" */
 function describe(key: ApiKey): string {
   const parts = [`Created ${format(parseServerDate(key.created_at), 'PP')}`];
+  if (key.scopes.includes(SCOPE_RECORD)) parts.unshift('Adds recordings');
   parts.push(
     key.last_used_at
       ? `Last used ${formatDistanceToNow(parseServerDate(key.last_used_at), { addSuffix: true })}`
@@ -40,6 +44,8 @@ export function ApiKeysCard({ enabled }: { enabled: boolean }) {
   const [keys, setKeys] = useState<ApiKey[] | null>(null);
   const [name, setName] = useState('');
   const [expiryDays, setExpiryDays] = useState<number | null>(null);
+  // Off unless asked for: a key only writes to the account on purpose
+  const [mayRecord, setMayRecord] = useState(false);
   const [creating, setCreating] = useState(false);
   // The key that was just created: the server never returns it again
   const [created, setCreated] = useState<CreatedApiKey | null>(null);
@@ -69,10 +75,15 @@ export function ApiKeysCard({ enabled }: { enabled: boolean }) {
     setCreating(true);
     setError(null);
     try {
-      const key = await apiKeysApi.create(name.trim(), expiryDays);
+      const key = await apiKeysApi.create(
+        name.trim(),
+        expiryDays,
+        mayRecord ? ['transcribe', SCOPE_RECORD] : undefined,
+      );
       setCreated(key);
       setCopied(false);
       setName('');
+      setMayRecord(false);
       // Read the list again rather than keeping the key itself in it
       setKeys(await apiKeysApi.list());
     } catch (err) {
@@ -112,7 +123,8 @@ export function ApiKeysCard({ enabled }: { enabled: boolean }) {
       </h2>
       <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
         A key lets an app outside the browser, such as the desktop dictation app, transcribe
-        audio as you. It cannot read your transcriptions or change your account.
+        audio as you. It cannot read your transcriptions or change your account. A key
+        created for it can also add recordings to your account (the app's meeting recorder).
       </p>
 
       {error && <p className="text-xs text-red-600 dark:text-red-400 mb-3">{error}</p>}
@@ -184,6 +196,19 @@ export function ApiKeysCard({ enabled }: { enabled: boolean }) {
             aria-label="Name of the new key"
             className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-700/50 text-gray-900 dark:text-white border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500/50 focus:border-primary-500 disabled:opacity-50"
           />
+          <label className="flex items-start gap-2 text-xs text-gray-600 dark:text-gray-300">
+            <input
+              type="checkbox"
+              checked={mayRecord}
+              onChange={(e) => setMayRecord(e.target.checked)}
+              disabled={creating}
+              className="mt-0.5"
+            />
+            <span>
+              May add recordings to my account (the meeting recorder of the desktop app). The key
+              still cannot read, list or delete anything.
+            </span>
+          </label>
           <div className="flex gap-2">
             <select
               value={expiryDays ?? ''}

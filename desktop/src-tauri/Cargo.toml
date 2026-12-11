@@ -1,7 +1,7 @@
 [package]
 name = "openhinotes-dictation"
-version = "0.1.2"
-description = "Dictate anywhere on Windows: record, transcribe with your OpenHiNotes server, type the text where the cursor is"
+version = "0.2.0"
+description = "Dictate anywhere on Windows: record, transcribe with your OpenHiNotes server, type the text where the cursor is. Records meetings too."
 edition = "2021"
 license = "MIT"
 publish = false
@@ -32,10 +32,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Audio capture (WASAPI on Windows)
 cpal = "0.18"
+# Meeting recordings are written as FLAC (pure Rust, no C toolchain)
+flacenc = { version = "0.5", default-features = false }
 # native-tls = SChannel on Windows: uses the Windows certificate store (a
 # private CA or a corporate TLS proxy just works) and needs no C toolchain.
-reqwest = { version = "0.13", default-features = false, features = ["native-tls", "multipart", "json"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "multipart", "json", "stream"] }
 arboard = { version = "3", default-features = false }
+# The local date and time a meeting recording is named after
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Only for the pause before a retry; tokio is already there through Tauri
 tokio = { version = "1", features = ["time"] }
 
