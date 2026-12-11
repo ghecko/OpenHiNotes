@@ -23,6 +23,7 @@
 
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -32,11 +33,11 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::api::{self, ApiClient, ApiError};
 use crate::audio::Recorder;
-use crate::config::{self, Correction, OutputMode, Settings, Trigger, SHORTCUTS};
+use crate::config::{self, Correction, OutputMode, Settings, Trigger, WidgetStyle, SHORTCUTS};
 use crate::focus::WindowId;
 use crate::history::History;
 use crate::inject::{self, Delivery};
-use crate::{badge, diag, focus, tray};
+use crate::{badge, diag, focus, tray, widget};
 
 /// Shorter than this is a slip of the finger, not a dictation
 const MIN_SECONDS: f32 = 0.4;
@@ -105,6 +106,8 @@ pub struct Status {
     pub correction_error: Option<String>,
     /// A recording was sent but its text never came back: it can be sent again
     pub can_retry: bool,
+    /// How the small window stays out of the way (settings)
+    pub widget_style: WidgetStyle,
 }
 
 /// Sent several times a second while recording.
@@ -231,6 +234,7 @@ impl Inner {
             corrected: self.corrected,
             correction_error: self.correction_error.clone(),
             can_retry: self.pending.is_some(),
+            widget_style: self.settings.widget_style,
         }
     }
 
@@ -406,10 +410,16 @@ fn controller(app: &AppHandle) -> tauri::State<'_, Controller> {
     app.state::<Controller>()
 }
 
+/// The last thing that went wrong that the small window was brought out
+/// for, as `Status::result` counts them: once each.
+static TOLD: AtomicU64 = AtomicU64::new(0);
+
 /// Tell the windows and the tray what the current state is.
 pub fn publish(app: &AppHandle) {
     let state = controller(app);
     let status = state.status();
+    let went_wrong = status.is_error && status.message.is_some() && status.phase == Phase::Idle;
+    let news = went_wrong && TOLD.swap(status.result, Ordering::SeqCst) != status.result;
     tray::refresh(app, &status);
     let settings = state.settings();
     badge::update(
@@ -422,6 +432,11 @@ pub fn publish(app: &AppHandle) {
         },
     );
     let _ = app.emit("status", status);
+    if news {
+        // A small window that stays in the tray icon comes out for it: what
+        // went wrong is written there, and nowhere else on screen
+        widget::news(app);
+    }
 }
 
 /// One press of a shortcut, the tray icon or the button. `trigger` only

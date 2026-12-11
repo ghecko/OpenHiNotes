@@ -41,6 +41,20 @@ pub enum TrayClick {
     Dictate,
 }
 
+/// How the small window stays out of the way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WidgetStyle {
+    /// A bar that stays on screen
+    #[default]
+    Bar,
+    /// A bubble that stays on screen and opens into the bar under the mouse
+    Bubble,
+    /// Hidden: the bar comes up next to the tray icon while the mouse is
+    /// over the icon
+    Hover,
+}
+
 /// Where the mark sits, relative to the arrow of the mouse pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -139,6 +153,8 @@ pub struct Settings {
     pub erase_hotkey: String,
     pub output: OutputMode,
     pub tray_click: TrayClick,
+    /// A bar, a bubble, or nothing until the mouse is over the tray icon
+    pub widget_style: WidgetStyle,
     /// Show the small window when the app starts. Off = only the tray icon,
     /// until the icon is clicked.
     pub show_at_startup: bool,
@@ -182,6 +198,7 @@ impl Default for Settings {
             erase_hotkey: String::new(),
             output: OutputMode::Type,
             tray_click: TrayClick::Widget,
+            widget_style: WidgetStyle::Bar,
             show_at_startup: true,
             pointer_badge: true,
             pointer_badge_position: BadgePosition::Corner,
@@ -346,6 +363,8 @@ mod tests {
         assert!(!s.second_send);
         assert!(!s.presses_enter(Trigger::Main));
         assert!(!s.presses_enter(Trigger::Second));
+        // ... before the small window had other shapes than its bar
+        assert_eq!(s.widget_style, WidgetStyle::Bar);
         // ... and before meetings were recorded: every output, the default
         // microphone, no shortcut
         assert_eq!(s.meeting_output, "*");
