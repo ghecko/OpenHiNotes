@@ -24,6 +24,17 @@ def test_align_false_is_sent_only_without_diarization():
     assert "align" not in build(CFG, "fr", False, None)
 
 
+def test_transcript_mode_is_sent_only_when_configured():
+    build = TranscriptionService._build_request_data
+    cohere = {**CFG, "model": "cohere:transcribe-2.0-vllm", "transcript_mode": "clean"}
+    assert build(cohere, "fr", False, None)["transcript_mode"] == "clean"
+    cohere["transcript_mode"] = "verbatim"
+    assert build(cohere, "fr", False, None)["transcript_mode"] == "verbatim"
+    # Empty keeps the historical multipart body, including for older models.
+    assert "transcript_mode" not in build(CFG, "fr", False, None)
+    assert "transcript_mode" not in build({**CFG, "transcript_mode": ""}, "fr", False, None)
+
+
 def test_polling_is_quick_at_first_then_back_to_three_seconds():
     assert [tr._poll_delay(t) for t in (0, 2.9, 3, 14.9, 15, 59.9, 60, 3600)] == [
         0.25, 0.25, 0.5, 0.5, 1.0, 1.0, 3.0, 3.0,
