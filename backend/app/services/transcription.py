@@ -93,6 +93,7 @@ class TranscriptionService:
                 "job_mode": (await get_effective_setting(db, "voxhub_job_mode")).lower() == "true",
                 "vad_mode": (await get_effective_setting(db, "voxhub_vad_mode")).strip(),
                 "pipeline": (await get_effective_setting(db, "voxhub_pipeline")).strip(),
+                "transcript_mode": (await get_effective_setting(db, "voxhub_transcript_mode")).strip(),
                 "context_bias": (await get_effective_setting(db, "voxhub_context_bias")).lower() == "true",
                 "free_after_queue": (await get_effective_setting(db, "voxhub_free_after_queue")).lower() == "true",
             }
@@ -103,6 +104,7 @@ class TranscriptionService:
             "job_mode": settings.voxhub_job_mode.lower() == "true",
             "vad_mode": settings.voxhub_vad_mode.strip(),
             "pipeline": settings.voxhub_pipeline.strip(),
+            "transcript_mode": settings.voxhub_transcript_mode.strip(),
             "context_bias": settings.voxhub_context_bias.lower() == "true",
             "free_after_queue": settings.voxhub_free_after_queue.lower() == "true",
         }
@@ -122,6 +124,8 @@ class TranscriptionService:
         VoxHub's own defaults apply otherwise (sending ``vad_mode=silero``
         with ``diarize=true`` yields a single SPEAKER_00 on the legacy
         pipeline). ``num_speakers`` is the user's hint from the upload form.
+        ``transcript_mode`` is only sent when explicitly configured, so older
+        VoxHub versions and non-Cohere backends keep their previous requests.
         ``context_bias`` (vocabulary terms) goes out as one repeated form
         field per term, as Mistral's API takes it, when the admin enabled it.
         ``align=False`` (dictation) asks VoxHub to skip word alignment; it is
@@ -137,6 +141,8 @@ class TranscriptionService:
             data["vad_mode"] = cfg["vad_mode"]
         if cfg.get("pipeline"):
             data["pipeline"] = cfg["pipeline"]
+        if cfg.get("transcript_mode"):
+            data["transcript_mode"] = cfg["transcript_mode"]
         if language:
             data["language"] = language
         if num_speakers and diarize:

@@ -319,6 +319,7 @@ All configuration is through environment variables. See [`.env.example`](.env.ex
 | `ADMIN_PASSWORD` | Initial admin password | `admin` |
 | `VOXHUB_API_URL` | VoxHub transcription API URL | `http://voxhub:8000` |
 | `VOXHUB_MODEL` | Whisper model name | `large-v3` |
+| `VOXHUB_TRANSCRIPT_MODE` | Optional Cohere transcript style: empty (backend default), `verbatim` or `clean`; other backends ignore it | *(empty)* |
 | `VOXHUB_JOB_MODE` | Enable async Job Mode (`true`/`false`) | `false` |
 | `VOXHUB_FREE_AFTER_QUEUE` | Once the queue is empty, ask VoxHub to free its GPU memory (`POST /models/free`). Also an admin toggle | `false` |
 | `VOXHUB_VAD_MODE` | VAD strategy: `silero`, `pyannote`, `hybrid`, `none` | `silero` |

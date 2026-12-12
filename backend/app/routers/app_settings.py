@@ -61,6 +61,10 @@ CONFIGURABLE_KEYS = {
         "description": "VoxHub pipeline: empty = server default, wordalign (chunks + CTC word alignment + per-word speakers), legacy (diarize then transcribe turns)",
         "default_from_env": "voxhub_pipeline",
     },
+    "voxhub_transcript_mode": {
+        "description": "Cohere transcript style: empty = backend default, verbatim (fillers and repetitions), clean (without disfluencies). Other backends accept and ignore it",
+        "default_from_env": "voxhub_transcript_mode",
+    },
     "voxhub_context_bias": {
         "description": "Send the vocabulary terms (general + collection) to VoxHub as context_bias (true/false). Only transcription backends that support biasing use them",
         "default_from_env": "voxhub_context_bias",
@@ -124,6 +128,11 @@ def _validate_setting(key: str, value: str) -> None:
     v = (value or "").strip()
     if not v:
         return
+    if key == "voxhub_transcript_mode" and v not in ("verbatim", "clean"):
+        raise HTTPException(
+            status_code=400,
+            detail="voxhub_transcript_mode must be empty, 'verbatim' or 'clean'",
+        )
     if key == "llm_reasoning_control" and v not in REASONING_CONTROLS:
         raise HTTPException(
             status_code=400,

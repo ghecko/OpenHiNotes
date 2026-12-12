@@ -23,6 +23,12 @@ const PIPELINE_OPTIONS = [
   { value: 'legacy', label: 'Legacy — diarize first, transcribe each speaker turn' },
 ];
 
+const TRANSCRIPT_MODE_OPTIONS = [
+  { value: '', label: 'Backend default (recommended)' },
+  { value: 'verbatim', label: 'Verbatim — keep fillers and repetitions (Cohere only)' },
+  { value: 'clean', label: 'Clean — remove fillers and repetitions (Cohere only)' },
+];
+
 const SETTING_LABELS: Record<string, { label: string; placeholder: string; type: string; options?: { value: string; label: string }[] }> = {
   voxhub_api_url: {
     label: 'VoxHub API URL',
@@ -49,6 +55,12 @@ const SETTING_LABELS: Record<string, { label: string; placeholder: string; type:
     placeholder: '',
     type: 'select',
     options: PIPELINE_OPTIONS,
+  },
+  voxhub_transcript_mode: {
+    label: 'Transcript Mode (Cohere only)',
+    placeholder: '',
+    type: 'select',
+    options: TRANSCRIPT_MODE_OPTIONS,
   },
   voxhub_context_bias: {
     label: 'Send vocabulary as context_bias',
@@ -593,6 +605,7 @@ export function ApiSettings({ embedded }: { embedded?: boolean }) {
             'voxhub_model',
             'voxhub_job_mode',
             'voxhub_pipeline',
+            'voxhub_transcript_mode',
             'voxhub_vad_mode',
             'voxhub_context_bias',
             'voxhub_free_after_queue',
