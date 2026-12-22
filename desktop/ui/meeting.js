@@ -23,7 +23,11 @@ const hotkeyWarning = $('meeting-hotkey-warning');
 
 /** What the output is set to when every output is recorded at once. */
 const EVERY_OUTPUT = '*';
-const BY_DEFAULT = 'Windows default, followed when it changes';
+/** What no device in particular means, for each source. */
+const BY_DEFAULT = {
+  output: 'Windows default, followed when it changes',
+  microphone: 'Automatic: your list (Dictation tab), or default',
+};
 
 /** The two sources, in the order the app counts them. */
 const SOURCES = [
@@ -80,7 +84,7 @@ function buildSelect(source, preferred) {
     // A meeting application plays where it was told to, often not the default output
     options.push(new Option('Every output at once (recommended)', EVERY_OUTPUT));
   }
-  options.push(new Option(BY_DEFAULT, ''));
+  options.push(new Option(BY_DEFAULT[source.key], ''));
   for (const device of list) {
     options.push(new Option(device.is_default ? `${device.name} (default)` : device.name, device.name));
   }

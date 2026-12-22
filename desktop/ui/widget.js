@@ -370,6 +370,12 @@ function drawRest() {
   renderReady();
 }
 
+/** "Microphone (2- HiDock P1)" as "HiDock P1": what tells it from the others, on a short line. */
+function shortName(device) {
+  const inside = /\((?:\d+- )?([^)]+)\)?/.exec(device);
+  return inside && /^micro/i.test(device) && !/array|réseau/i.test(device) ? inside[1] : device.split(' (')[0];
+}
+
 /** Back to rest once a result or a note has been shown long enough. */
 function restAfter(milliseconds) {
   resultTimer = setTimeout(() => {
@@ -514,11 +520,14 @@ function draw(previous) {
   renderRest();
 }
 
-function onLevel({ live, level, seconds, max_seconds: maxSeconds }) {
+function onLevel({ live, level, seconds, max_seconds: maxSeconds, device, silent }) {
   if (!status || status.phase !== 'recording' || !live) return;
   title.textContent = `Recording ${clock(seconds)}${enterMark()}`;
   const left = maxSeconds - seconds;
-  detail.textContent = left <= 10 ? `Stops in ${Math.max(1, Math.ceil(left))} s` : status.device || '';
+  // The preferred microphone is silent and another one took over: said here,
+  // where it is seen while speaking
+  const source = silent ? `${shortName(silent)} silent, using ${shortName(device)}` : device;
+  setLine(detail, left <= 10 ? `Stops in ${Math.max(1, Math.ceil(left))} s` : source, silent ? `No sound from ${silent}. Recording from ${device}` : device);
   // Speech peaks sit low on a linear scale: the square root makes them visible.
   // Rise at once, fall slowly, like a level meter.
   const target = Math.min(1, Math.sqrt(level) * 1.15);
@@ -621,9 +630,9 @@ function onGripClick() {
   } else if (status.can_retry && view !== 'result') {
     invoke('retry_dictation');
   } else if (view === 'error') {
-    // Where the thing to fix is: the server and its key, or the shortcuts
-    const shortcut = /taken by another app/.test(status.message || '');
-    invoke('open_settings', { tab: !status.configured ? 'server' : shortcut ? 'dictation' : null });
+    // Where the thing to fix is: the server and its key, or the shortcuts,
+    // the microphones and the recordings that did not go through
+    invoke('open_settings', { tab: status.configured ? 'dictation' : 'server' });
   } else if (view === 'ready' && body.dataset.unsent === 'true') {
     invoke('open_settings', { tab: 'meeting' });
   } else if (view === 'result' && status.last_text) {

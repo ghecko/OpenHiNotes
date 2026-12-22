@@ -3,48 +3,69 @@
 //!
 //!     cargo test --test microphone -- --ignored --nocapture
 //!
-//! Set OPENHINOTES_TEST_MIC to part of a device name ("HiDock") to pick one;
-//! otherwise the system default is used.
+//! Set OPENHINOTES_TEST_MIC to part of a device name ("HiDock") to pick one,
+//! or to several separated by ";" to have the next one take over when the
+//! first is muted; otherwise the system default is used.
 
 use std::time::{Duration, Instant};
 
-use openhinotes_dictation::audio::{list_input_devices, Recorder};
+use openhinotes_dictation::audio::input_names;
+use openhinotes_dictation::microphones::{Choice, Microphones};
 
 #[test]
 #[ignore = "needs a microphone"]
 fn three_seconds_from_the_microphone() {
     println!("input devices:");
-    for device in list_input_devices() {
+    let (names, default) = input_names();
+    for name in &names {
         println!(
-            "  {}{}",
-            device.name,
-            if device.is_default { "  (default)" } else { "" }
+            "  {name}{}",
+            if Some(name) == default.as_ref() {
+                "  (default)"
+            } else {
+                ""
+            }
         );
     }
 
-    let preferred = std::env::var("OPENHINOTES_TEST_MIC").unwrap_or_default();
-    let recorder = Recorder::start(&preferred).expect("could not open the microphone");
-    println!("recording from {:?}", recorder.device_name);
+    let wanted = std::env::var("OPENHINOTES_TEST_MIC").unwrap_or_default();
+    let choice = Choice {
+        order: wanted.split(';').map(str::to_string).collect(),
+        never: Vec::new(),
+    };
     let opened = Instant::now();
+    let microphones = Microphones::start(&choice).expect("could not open the microphone");
+    println!("recording from {:?}", microphones.now().device);
     let mut live_after = None;
     let mut loudest_level = 0.0_f32;
-    // Three seconds counted from the first audio the device delivers
-    while recorder.elapsed() < Duration::from_secs(3) {
+    // Three seconds counted from the first audio
+    loop {
         std::thread::sleep(Duration::from_millis(10));
-        if recorder.is_live() && live_after.is_none() {
+        let now = microphones.now();
+        if now.live && live_after.is_none() {
             live_after = Some(opened.elapsed());
         }
-        loudest_level = loudest_level.max(recorder.level());
+        loudest_level = loudest_level.max(now.level);
+        if now.seconds >= 3.0 {
+            break;
+        }
         assert!(
             opened.elapsed() < Duration::from_secs(10),
             "the microphone never delivered any audio"
         );
     }
+    println!("ready {:?} after the start", live_after.unwrap_or_default());
+    let heard = microphones.stop().expect("the capture failed");
     println!(
-        "first audio {:?} after opening the device",
-        live_after.unwrap_or_default()
+        "kept {:?}{} (opened: {:?})",
+        heard.device,
+        heard
+            .silent
+            .map(|name| format!(", {name:?} was silent"))
+            .unwrap_or_default(),
+        heard.tried
     );
-    let recording = recorder.stop().expect("the capture failed");
+    let recording = heard.recording;
     let wav = recording.to_wav();
     let wav_rate = u32::from_le_bytes(wav[24..28].try_into().unwrap());
     let wav_seconds = (wav.len() - 44) as f32 / 2.0 / wav_rate as f32;

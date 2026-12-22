@@ -66,9 +66,10 @@
 
           <div id="waiting-block" hidden>
             <label id="waiting-title">Not on the server yet</label>
-            <ul id="waiting" aria-labelledby="waiting-title"></ul>
+            <ul class="recordings" id="waiting" aria-labelledby="waiting-title"></ul>
             <div class="row">
               <button type="button" id="send-again">Send again</button>
+              <button type="button" data-open-folder="meetings">Open the folder</button>
             </div>
           </div>
         </section>
@@ -90,15 +91,31 @@
 
       <div class="panel" id="panel-dictation" role="tabpanel" aria-labelledby="tab-dictation" hidden>
         <section>
-          <h2>Dictation</h2>
-          <label for="microphone">Microphone</label>
-          <input id="microphone" type="text" list="microphones" placeholder="Windows default" spellcheck="false" />
-          <datalist id="microphones"></datalist>
-          <p class="hint">
-            Part of a name is enough: "HiDock" picks whichever HiDock is plugged in. If none matches, the Windows
-            default is used.
+          <h2>Microphones</h2>
+          <p class="hint first">
+            One list for every place you work in. The first one that is plugged in is used; when none is, the Windows
+            default. If it is muted (Teams can mute a USB microphone for every application), the next one of the list
+            takes over by itself: put the microphone of the computer below the others for that.
           </p>
+          <p class="result" id="microphone-now" role="status"></p>
 
+          <div class="devices" id="microphones">
+            <h3 id="microphones-order-title">In this order</h3>
+            <ol id="microphones-order" aria-labelledby="microphones-order-title"></ol>
+            <button type="button" class="link" id="add-hidock">Add any HiDock, whichever is plugged in</button>
+            <div id="microphones-others-block">
+              <h3 id="microphones-others-title">Also plugged in</h3>
+              <ul id="microphones-others" aria-labelledby="microphones-others-title"></ul>
+            </div>
+            <div id="microphones-never-block">
+              <h3 id="microphones-never-title">Never used</h3>
+              <ul id="microphones-never" aria-labelledby="microphones-never-title"></ul>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <h2>Dictation</h2>
           <label for="language">Language</label>
           <select id="language">
             <option value="">Detect automatically</option>
@@ -118,6 +135,21 @@
             <option value="300">5 minutes</option>
             <option value="600">10 minutes</option>
           </select>
+        </section>
+
+        <section>
+          <h2>Dictations that did not go through</h2>
+          <label class="choice"><input type="checkbox" id="keep-failed" /> Keep the recording on this computer when a dictation fails</label>
+          <p class="hint">
+            The last 30, for 30 days. One that is transcribed after all is removed, and its text is put in the
+            clipboard. A dictation that works leaves no file.
+          </p>
+          <ul class="recordings" id="unsent" aria-label="Dictations that did not go through"></ul>
+          <p class="hint" id="unsent-none">None right now.</p>
+          <div class="row">
+            <button type="button" data-open-folder="dictations">Open the folder</button>
+          </div>
+          <p class="result" id="unsent-result" role="status"></p>
         </section>
 
         <section>
@@ -291,6 +323,7 @@
     </form>
 
     <script type="module" src="settings.js"></script>
+    <script type="module" src="unsent.js"></script>
     <script type="module" src="meeting.js"></script>
   </body>
 </html>

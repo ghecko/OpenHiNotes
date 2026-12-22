@@ -43,8 +43,12 @@ fn ten_seconds_of_what_plays_and_of_the_microphone() {
         println!("listening to every output: the ones that play are named each second");
     }
     let path = std::env::temp_dir().join("openhinotes-meeting-test.flac");
-    let session = Session::start(Arc::new(SystemDevices), preferred, Some(path.clone()))
-        .expect("could not start the recording");
+    let session = Session::start(
+        Arc::new(SystemDevices::default()),
+        preferred,
+        Some(path.clone()),
+    )
+    .expect("could not start the recording");
 
     let began = Instant::now();
     let mut loudest = [0.0_f32; 2];

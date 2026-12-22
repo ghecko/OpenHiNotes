@@ -2,7 +2,8 @@
 
 A small Windows tray app: press a shortcut, speak, press again, and the text
 is typed where your cursor is (a terminal, a chat box, an editor). The audio is
-transcribed by your own OpenHiNotes server; nothing is stored there.
+transcribed by your own OpenHiNotes server; nothing is stored there. A
+dictation that fails is kept on your computer, to be sent again.
 
 Any microphone works, including a HiDock H1 or P1 plugged in over USB.
 
@@ -54,11 +55,12 @@ cable that is also listened to in a headset, say) it would be recorded twice:
 the tab says so, pick one of them in the list. The list also has "Windows
 default, followed when it changes" and every output by name.
 
-**Which microphone.** "Windows default, followed when it changes", or a
-device by name, before or during a recording; the one in use keeps recording
-until the new one has started. A device that goes away (a headset switched
-off) leaves silence and is replaced by the default one; a preferred device
-that comes back is taken again.
+**Which microphone.** "Automatic": the first one plugged in of
+[your list](#which-microphone) in the Dictation tab, or the Windows default,
+followed when that changes. Or a device by name, before or during a
+recording; the one in use keeps recording until the new one has started. A
+device that goes away (a headset switched off) leaves silence and is replaced
+the same way; a preferred device that comes back is taken again.
 
 **What is recorded.** One file, both sources mixed, 16 kHz mono FLAC (about
 60 MB an hour), under `meetings` in the app's folder
@@ -93,9 +95,51 @@ It lists the devices, records ten seconds of every output and of the default
 microphone, prints each second which outputs are playing and the level of
 each side, and leaves the file in the temporary folder.
 
+## Which microphone
+
+The Dictation tab holds one list for every place you work in:
+
+- **In this order**: the first microphone of the list that is plugged in is
+  used. "Any HiDock" stands for the H1 and the P1 alike. A device is known
+  again on another USB port, where Windows gives it another number.
+- **Never used**: a microphone that must not be picked even when Windows makes
+  it the default one, such as the one a docking station announces.
+- With no microphone of the list plugged in, the Windows default is used, or
+  another one if the default is never to be used. If the only ones plugged in
+  are never to be used, the dictation does not start and says so.
+
+The line above the list says which one would be used now. For instance "Any
+HiDock", then the microphone of the laptop, and the docking station under
+"Never used": the H1 at home, the P1 at the office, the laptop without either.
+
+**Muted in Teams.** With a USB device that has a mute button, a meeting
+application can mute the device itself, and it is then silent for every
+application. The app does not unmute it, which could open your microphone in
+the meeting. When the microphone in use sends nothing but silence, the next
+one of the list (then the Windows default) is opened next to it, within about
+half a second, and the one that heard you is kept. The small window says
+"HiDock P1 silent, using ...". The mute of the meeting stays as it is. This
+needs a second microphone in the list. If that one is muted as well, turning
+off "Sync device buttons" in the device settings of Teams keeps its mute
+inside Teams. The recording of a meeting does not do this: muted there means
+muted.
+
 ## When something goes wrong
 
-Start the app with the environment variable `OPENHINOTES_DICTATION_LOG` set
+**A dictation that failed is not lost.** Its recording is written to
+`%APPDATA%\com.openhinotes.dictation\dictations`, with the date and time as
+its name, and listed at **Dictations that did not go through** in the
+Dictation tab with the reason: the server could not be reached, nothing was
+heard in it, you cancelled the wait. From there it can be transcribed (the
+text goes to the clipboard), deleted, or found with **Open the folder**. The
+last 30 are kept, for 30 days, and one that goes through is removed. Untick
+"Keep the recording on this computer" to have nothing written: a failed
+recording is then kept in memory only, until the next dictation. After a
+restart, a recording made with the second shortcut is transcribed in the
+language of the first one. A microphone that sent nothing at all leaves no
+file: there is nothing in it.
+
+**A diagnostic log.** Start the app with the environment variable `OPENHINOTES_DICTATION_LOG` set
 to `1`, for instance from PowerShell:
 
 ```powershell
@@ -226,8 +270,8 @@ One window, four tabs. **Meeting** is described under
 **Dictation**, **Server** and **App** hold what follows and are saved with
 **Save**. The window opens on the tab it was left on.
 
-- **Microphone**: part of a device name. `HiDock` picks whichever HiDock is
-  plugged in; if none matches, the Windows default microphone is used.
+- **Microphones**: the ones to use, in order, and the ones never to be used,
+  see [Which microphone](#which-microphone).
 - **Language**: sent to the server. "Detect automatically" works but a fixed
   language is more reliable for short sentences.
 - **Shortcut**: click the field and press the combination. Press once to start
@@ -355,10 +399,10 @@ key is not in that file: it is in the Windows Credential Manager, under
   it, and at least one term in your vocabulary.
 - A recording stops by itself after 5 minutes (configurable). The server
   transcribes before it answers, so long recordings mean a long wait.
-- If the server cannot be reached, nothing is lost: the recording is kept in
-  memory, the app tries once more by itself, and after that a click sends it
-  again. The same holds when you cancel a wait that drags on. It is kept
-  until a dictation succeeds or the app is closed (it is not written to disk).
+- If the server cannot be reached, nothing is lost: the app tries once more by
+  itself, and after that a click sends the recording again. The same holds
+  when you cancel a wait that drags on. It is also written to a folder, see
+  [When something goes wrong](#when-something-goes-wrong).
 - The exe is not signed: SmartScreen may ask for confirmation the first time,
   and an EDR may notice that it sends keystrokes to other windows.
 - Use `https`. With a plain `http` address to another machine, the key and the
@@ -371,12 +415,14 @@ shortcut / tray / button
         |
    controller.rs   idle -> recording -> transcribing -> idle
         |
+   microphones.rs  which microphone, and another one when it is silent
    audio.rs        microphone (WASAPI) -> mono -> 16 kHz WAV in memory
    api.rs          POST /api/transcriptions/oneshot  (Authorization: Bearer ohn_...)
                    POST /api/transcriptions/oneshot/correct  (vocabulary, if turned on)
    focus.rs        bring back the application that was in front, if needed
    inject.rs       type the text (SendInput), or paste, or copy; Enter if asked
    history.rs      the last texts, in memory, for the tray menu
+   unsent.rs       the recordings of the dictations that failed, as files
 ```
 
 `ui/` is the interface (plain HTML, CSS and JavaScript, no build step):
@@ -410,6 +456,8 @@ cargo test                      # unit tests, no microphone or server needed
 
 # Three seconds from a real microphone: checks capture on this machine
 cargo test --test microphone -- --ignored --nocapture
+# ... and with a second one that takes over when the first is muted
+OPENHINOTES_TEST_MIC="HiDock;Array" cargo test --test microphone -- --ignored --nocapture
 
 # The two server calls against a real instance
 OPENHINOTES_TEST_URL=https://notes.example.com OPENHINOTES_TEST_KEY=ohn_... \

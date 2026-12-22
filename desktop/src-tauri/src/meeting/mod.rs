@@ -28,7 +28,7 @@ use crate::api::{ApiClient, SCOPE_RECORD};
 use crate::controller::Controller;
 use crate::{diag, hotkey, tray, widget};
 use capture::SystemDevices;
-use session::{Devices, Session, Snapshot, SourceView, ME, OTHERS, SOURCES};
+use session::{Session, Snapshot, SourceView, ME, OTHERS, SOURCES};
 
 /// Sample rate of the recording. Speech recognition uses no more.
 pub const RATE: u32 = 16_000;
@@ -111,7 +111,7 @@ impl Inner {
 
 pub struct Meetings {
     inner: Mutex<Inner>,
-    devices: Arc<dyn Devices>,
+    devices: Arc<SystemDevices>,
 }
 
 /// The recordings left in `dir` by earlier runs, oldest first.
@@ -175,7 +175,7 @@ impl Meetings {
                 key_can_record: None,
                 refreshing: false,
             }),
-            devices: Arc::new(SystemDevices),
+            devices: Arc::new(SystemDevices::default()),
         }
     }
 
@@ -190,10 +190,25 @@ fn meetings(app: &AppHandle) -> tauri::State<'_, Meetings> {
 
 fn preferred(app: &AppHandle) -> [String; SOURCES] {
     let settings = app.state::<Controller>().settings();
+    meetings(app)
+        .devices
+        .set_choice(settings.microphone_choice());
     let mut preferred: [String; SOURCES] = Default::default();
     preferred[OTHERS] = settings.meeting_output;
     preferred[ME] = settings.meeting_microphone;
     preferred
+}
+
+/// The list of microphones was changed: it holds for a recording in
+/// progress too.
+pub fn microphones_changed(app: &AppHandle) {
+    let choice = app.state::<Controller>().settings().microphone_choice();
+    meetings(app).devices.set_choice(choice);
+}
+
+/// The folder of the recordings.
+pub fn folder(app: &AppHandle) -> PathBuf {
+    meetings(app).inner.lock().unwrap().dir.clone()
 }
 
 pub fn status(app: &AppHandle) -> MeetingStatus {

@@ -6,12 +6,13 @@ use tauri::{AppHandle, Manager, PhysicalPosition, State, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::api::{self, ApiClient, Identity};
-use crate::audio::{self, InputDevice};
+use crate::audio;
 use crate::config::{self, BadgePosition, BadgeSize, Settings, Trigger};
 use crate::controller::{self, Controller, Phase, Status};
 use crate::meeting::capture::DeviceInfo;
 use crate::meeting::session::{ME, OTHERS};
 use crate::meeting::{self, MeetingStatus};
+use crate::microphones::{self, Choice, Overview};
 use crate::{badge, hotkey, inject, tray, widget};
 
 #[tauri::command]
@@ -236,6 +237,7 @@ pub fn save_settings(app: AppHandle, form: SettingsForm) -> Result<SettingsView,
 
     // A bar, a bubble, or nothing until the mouse is over the tray icon
     widget::restyle(&app, previous.widget_style);
+    meeting::microphones_changed(&app);
     controller::publish(&app);
     // The Meeting tab shows whether a server and a key are set
     meeting::publish(&app);
@@ -307,12 +309,56 @@ pub async fn test_connection(
     })
 }
 
+/// What the two lists of the form (saved or not) mean with the microphones
+/// that are plugged in right now.
 #[tauri::command]
-pub async fn list_microphones() -> Result<Vec<InputDevice>, String> {
+pub async fn microphones_overview(
+    order: Vec<String>,
+    never: Vec<String>,
+) -> Result<Overview, String> {
     // Asking Windows for its devices can take a moment: keep it off the UI thread
-    tauri::async_runtime::spawn_blocking(audio::list_input_devices)
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let (names, default) = audio::input_names();
+        microphones::overview(&Choice { order, never }, &names, default.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Have one of the dictations that did not go through transcribed.
+#[tauri::command]
+pub fn unsent_send(app: AppHandle, file: String) -> Result<(), String> {
+    controller::send_unsent(&app, &file)
+}
+
+#[tauri::command]
+pub fn unsent_discard(app: AppHandle, file: String) -> Result<(), String> {
+    app.state::<Controller>().discard_unsent(&file)?;
+    controller::publish(&app);
+    Ok(())
+}
+
+/// Show a folder of recordings in the file manager: "dictations" or
+/// "meetings".
+#[tauri::command]
+pub fn open_folder(app: AppHandle, which: String) -> Result<(), String> {
+    let folder = match which.as_str() {
+        "dictations" => app.state::<Controller>().unsent_folder(),
+        "meetings" => meeting::folder(&app),
+        _ => return Err("No such folder".into()),
+    };
+    let failed = |e: std::io::Error| format!("Could not open {}: {e}", folder.display());
+    std::fs::create_dir_all(&folder).map_err(failed)?;
+    let manager = if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(manager)
+        .arg(&folder)
+        .spawn()
+        .map(|_| ())
+        .map_err(failed)
 }
 
 /// The small window asks when it loads, and it can load before the app has
