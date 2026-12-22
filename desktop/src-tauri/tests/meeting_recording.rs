@@ -145,11 +145,13 @@ fn level_at(samples: &[i16], hz: f32) -> f32 {
     (2.0 * (re * re + im * im).sqrt() / samples.len() as f64) as f32
 }
 
-fn decode(path: &std::path::Path) -> Option<Vec<i16>> {
+/// One channel of the file: 0 is the microphone, 1 what the computer played.
+fn decode_channel(path: &std::path::Path, channel: usize) -> Option<Vec<i16>> {
     let output = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(path)
-        .args(["-f", "s16le", "-ac", "1", "-ar", "16000", "-"])
+        .args(["-af", &format!("pan=mono|c0=c{channel}")])
+        .args(["-f", "s16le", "-ar", "16000", "-"])
         .output()
         .ok()?;
     assert!(
@@ -164,6 +166,13 @@ fn decode(path: &std::path::Path) -> Option<Vec<i16>> {
             .map(|b| i16::from_le_bytes([b[0], b[1]]))
             .collect(),
     )
+}
+
+/// Both sides added up, as they are heard
+fn decode(path: &std::path::Path) -> Option<Vec<i16>> {
+    let (mic, others) = (decode_channel(path, 0)?, decode_channel(path, 1)?);
+    assert_eq!(mic.len(), others.len());
+    Some(mic.iter().zip(&others).map(|(a, b)| a + b).collect())
 }
 
 #[test]
@@ -215,7 +224,7 @@ fn a_meeting_with_a_quiet_spell_and_a_change_of_microphone() {
         finished.seconds,
         size / 1024
     );
-    assert!(size as f64 > 1_000.0 && (size as f64) < finished.seconds * 32_000.0);
+    assert!(size as f64 > 1_000.0 && (size as f64) < finished.seconds * 64_000.0);
 
     let Some(samples) = decode(&path) else {
         eprintln!("ffmpeg is not installed: the content of the file was not checked");
@@ -240,6 +249,17 @@ fn a_meeting_with_a_quiet_spell_and_a_change_of_microphone() {
     report("output", 440.0);
     report("first microphone", 1_000.0);
     report("headset", 1_500.0);
+
+    // Each side is alone on its channel
+    let (mic, others) = (
+        decode_channel(&path, 0).unwrap(),
+        decode_channel(&path, 1).unwrap(),
+    );
+    let start = 4_800..14_400;
+    assert!((level_at(&mic[start.clone()], 1_000.0) - 0.2).abs() < 0.03);
+    assert!(level_at(&mic[start.clone()], 440.0) < 0.005);
+    assert!((level_at(&others[start.clone()], 440.0) - 0.3).abs() < 0.03);
+    assert!(level_at(&others[start], 1_000.0) < 0.005);
 
     // The output: there, gone for its quiet second, back
     assert!((level_at(part(0.3, 0.9), 440.0) - 0.3).abs() < 0.03);

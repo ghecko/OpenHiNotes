@@ -63,10 +63,16 @@ The one in use keeps recording until the new one has started. A
 device that goes away (a headset switched off) leaves silence and is replaced
 the same way; a preferred device that comes back is taken again.
 
-**What is recorded.** One file, both sources mixed, 16 kHz mono FLAC (about
-60 MB an hour), under `meetings` in the app's folder
-(`%APPDATA%\com.openhinotes.dictation`). On loudspeakers the microphone picks
-up the other people as well; with a headset the two are clean. Muting
+**What is recorded.** One 16 kHz FLAC file with two channels, the microphone
+on the first and what the computer plays on the second (60 to 120 MB an hour,
+depending on how much both sides talk), under `meetings` in the app's folder
+(`%APPDATA%\com.openhinotes.dictation`). OpenHiNotes plays it with both sides
+in both ears; another player puts one on each side. Keeping them apart lets
+the server tell who is in the room from who is at the other end: alone at your
+microphone, you are named without having enrolled your voice; when several
+people share it they are told apart by their voices. On loudspeakers the
+microphone picks up the other people as well, which the server recognises as
+an echo; with a headset the two are clean. Muting
 yourself in the meeting application does not mute the recording; the mute
 button of a headset does. The other participants see nothing: telling them is
 yours to do.

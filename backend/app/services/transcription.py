@@ -117,6 +117,7 @@ class TranscriptionService:
         num_speakers: Optional[int],
         context_bias: Optional[list[str]] = None,
         align: Optional[bool] = None,
+        tracks: Optional[str] = None,
     ) -> Dict[str, Union[str, list[str]]]:
         """Form fields shared by the sync and job endpoints.
 
@@ -131,6 +132,9 @@ class TranscriptionService:
         ``align=False`` (dictation) asks VoxHub to skip word alignment; it is
         only sent with diarization off, where VoxHub honours it, and an older
         VoxHub ignores the unknown field.
+        ``tracks="mic_others"`` (recordings of the desktop app) says that the
+        two channels are the microphone and the other end; VoxHub ignores it
+        for a file with one channel, an older VoxHub mixes the two.
         """
         data = {
             "model": cfg["model"],
@@ -151,6 +155,8 @@ class TranscriptionService:
             data["context_bias"] = list(context_bias)
         if align is False and not diarize:
             data["align"] = "false"
+        if tracks and diarize:
+            data["tracks"] = tracks
         return data
 
     @staticmethod
@@ -171,6 +177,7 @@ class TranscriptionService:
         num_speakers: Optional[int] = None,
         context_bias: Optional[list[str]] = None,
         align: Optional[bool] = None,
+        tracks: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Call VoxHub/WhisperX API to transcribe audio file.
 
@@ -185,6 +192,8 @@ class TranscriptionService:
             context_bias: vocabulary terms, sent only when voxhub_context_bias is on.
             align: False asks VoxHub to skip word alignment (dictation: only the
                 text is used). Only sent when diarization is off.
+            tracks: "mic_others" for a recording of the desktop app, whose
+                channels are the microphone and what the computer played.
         """
         cfg = await TranscriptionService._resolve_transcription_settings(db)
         headers = TranscriptionService._build_auth_headers(cfg["api_key"])
@@ -194,11 +203,12 @@ class TranscriptionService:
                 file_path, language, cfg, headers,
                 diarize=diarize, num_speakers=num_speakers, context_bias=context_bias,
                 on_progress=on_progress, on_job_submitted=on_job_submitted, align=align,
+                tracks=tracks,
             )
         else:
             return await TranscriptionService._transcribe_normal_mode(
                 file_path, language, cfg, headers, diarize=diarize, num_speakers=num_speakers,
-                context_bias=context_bias, align=align,
+                context_bias=context_bias, align=align, tracks=tracks,
             )
 
     @staticmethod
@@ -211,6 +221,7 @@ class TranscriptionService:
         num_speakers: Optional[int] = None,
         context_bias: Optional[list[str]] = None,
         align: Optional[bool] = None,
+        tracks: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Synchronous transcription — single POST, wait for response."""
         url = f"{cfg['api_url']}/v1/audio/transcriptions"
@@ -218,7 +229,7 @@ class TranscriptionService:
         with open(file_path, "rb") as f:
             files = {"file": (Path(file_path).name, f, "audio/mpeg")}
             data = TranscriptionService._build_request_data(
-                cfg, language, diarize, num_speakers, context_bias, align
+                cfg, language, diarize, num_speakers, context_bias, align, tracks
             )
             data["response_format"] = "verbose_json"
             # Word timestamps (wordalign pipeline): karaoke highlight + word-level
@@ -245,6 +256,7 @@ class TranscriptionService:
         on_job_submitted: Optional[Callable[[str], Any]] = None,
         context_bias: Optional[list[str]] = None,
         align: Optional[bool] = None,
+        tracks: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Async VoxHub Job Mode — submit, poll, fetch result.
 
@@ -265,7 +277,7 @@ class TranscriptionService:
         with open(file_path, "rb") as f:
             files = {"file": (Path(file_path).name, f, "audio/mpeg")}
             data = TranscriptionService._build_request_data(
-                cfg, language, diarize, num_speakers, context_bias, align
+                cfg, language, diarize, num_speakers, context_bias, align, tracks
             )
 
             async with httpx.AsyncClient(timeout=60.0, verify=settings.voxhub_ssl_verify) as client:
@@ -490,6 +502,10 @@ class TranscriptionService:
             "duration": duration,
             "language": response.get("language") if response.get("language") not in (None, "unknown") else None,
             "warnings": response.get("warnings") or [],
+            # Stretches with speech but no text, to be shown with the transcript
+            "untranscribed": response.get("untranscribed") or None,
+            # Two-track recordings: label -> "mic" | "others"
+            "speaker_tracks": response.get("speaker_tracks") or {},
         }
         if speaker_embeddings:
             result["speaker_embeddings"] = speaker_embeddings
@@ -539,6 +555,7 @@ class TranscriptionService:
             transcription.segments = parsed["segments"]
             transcription.speakers = parsed["speakers"]
             transcription.audio_duration = parsed["duration"]
+            transcription.untranscribed = parsed["untranscribed"]
             if parsed.get("language") and not transcription.language:
                 transcription.language = parsed["language"]
             transcription.status = TranscriptionStatus.completed

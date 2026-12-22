@@ -1,5 +1,5 @@
-//! Recording a meeting: what the computer plays and the microphone, mixed
-//! into one file that is sent to the OpenHiNotes server like a recording
+//! Recording a meeting: the microphone and what the computer plays, the two
+//! channels of one file that is sent to the OpenHiNotes server like a recording
 //! pulled from a HiDock.
 //!
 //! The app listens next to the meeting, it is not on its path: nothing has to

@@ -62,6 +62,8 @@ class SpeakerMatchInfo(BaseModel):
     distance: Optional[float] = None
     confidence: Optional[float] = None
     status: Literal["auto", "confirmed", "rejected", "unmatched"] = "auto"
+    # "microphone": named for being alone at the microphone, not by the voice
+    source: Optional[Literal["microphone"]] = None
 
 
 class SpeakersUpdate(BaseModel):
@@ -183,6 +185,8 @@ class TranscriptionResponse(BaseModel):
     source_kind: Optional[str] = None
     source_device_serial: Optional[str] = None
     source_device_model: Optional[str] = None
+    # Stretches with speech but no text: [{start, end, reason}], None if complete
+    untranscribed: Optional[List[Dict[str, Any]]] = None
     # "used" / "ignored": what the transcription model did with the vocabulary
     vocabulary_bias: Optional[str] = None
     review_requested: bool = False

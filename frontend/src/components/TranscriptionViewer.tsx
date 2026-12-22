@@ -1129,7 +1129,7 @@ export function TranscriptionViewer({ transcription, onSpeakerUpdate, onSegmentR
                       const pct = match.confidence != null ? Math.round(match.confidence * 100) : null;
                       if (match.status === 'auto') {
                         return (
-                          <span className="inline-flex items-center gap-1 ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-violet-100 dark:bg-violet-900/50 text-violet-800 dark:text-violet-200" title={`Voice matched to ${match.display_name}${pct != null ? ` (${pct}% similarity)` : ''}. Confirm or reject.`}>
+                          <span className="inline-flex items-center gap-1 ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-violet-100 dark:bg-violet-900/50 text-violet-800 dark:text-violet-200" title={match.source === 'microphone' ? `The only voice at the microphone of ${match.display_name}. Confirm or reject.` : `Voice matched to ${match.display_name}${pct != null ? ` (${pct}% similarity)` : ''}. Confirm or reject.`}>
                             <UserCheck className="w-3 h-3" />
                             auto{pct != null ? ` · ${pct}%` : ''}
                             {onMatchDecision && (

@@ -145,7 +145,7 @@ export function SpeakerEditor({
                 {(match?.user_id || match?.person_id) && match.status !== 'rejected' && (
                   <span
                     className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-violet-100 dark:bg-violet-900/50 text-violet-800 dark:text-violet-200"
-                    title={`Voice matched to ${match.display_name}${match.confidence != null ? ` (${Math.round(match.confidence * 100)}%)` : ''}`}
+                    title={match.source === 'microphone' ? `The only voice at the microphone of ${match.display_name}` : `Voice matched to ${match.display_name}${match.confidence != null ? ` (${Math.round(match.confidence * 100)}%)` : ''}`}
                   >
                     <UserCheck className="w-3 h-3" />
                     {match.status === 'confirmed' ? 'confirmed' : 'auto'}

@@ -18,12 +18,13 @@ use flacenc::source::{Context, Fill, FrameBuf};
 
 use super::RATE;
 
-/// Samples per frame: a quarter of a second
+/// Samples per frame and channel: a quarter of a second
 pub const BLOCK: usize = 4096;
 const BITS: usize = 16;
 
 pub struct FlacWriter {
     file: File,
+    channels: usize,
     config: Verified<flacenc::config::Encoder>,
     /// Only its header is used: the frames go straight to the file
     stream: Stream,
@@ -44,12 +45,12 @@ fn failed(what: &str, error: impl std::fmt::Debug) -> String {
 
 impl FlacWriter {
     /// Create (or replace) `path` and write a header that already plays.
-    pub fn create(path: &Path) -> Result<Self, String> {
+    pub fn create(path: &Path, channels: usize) -> Result<Self, String> {
         let config = flacenc::config::Encoder::default()
             .into_verified()
             .map_err(|(_, error)| failed("set up the encoder", error))?;
-        let mut stream =
-            Stream::new(RATE as usize, 1, BITS).map_err(|e| failed("set up the encoder", e))?;
+        let mut stream = Stream::new(RATE as usize, channels, BITS)
+            .map_err(|e| failed("set up the encoder", e))?;
         stream
             .stream_info_mut()
             .set_block_sizes(BLOCK, BLOCK)
@@ -58,11 +59,13 @@ impl FlacWriter {
             File::create(path).map_err(|e| format!("Could not create {}: {e}", path.display()))?;
         let mut writer = Self {
             file,
+            channels,
             config,
             stream,
-            context: Context::new(BITS, 1),
-            buffer: FrameBuf::with_size(1, BLOCK).map_err(|e| failed("set up the encoder", e))?,
-            pending: Vec::with_capacity(2 * BLOCK),
+            context: Context::new(BITS, channels),
+            buffer: FrameBuf::with_size(channels, BLOCK)
+                .map_err(|e| failed("set up the encoder", e))?,
+            pending: Vec::with_capacity(2 * BLOCK * channels),
             frames: 0,
             frame_sizes: None,
             sink: ByteSink::new(),
@@ -82,27 +85,32 @@ impl FlacWriter {
             .map_err(|e| format!("Could not write the recording: {e}"))
     }
 
-    /// Samples written so far, counting the ones waiting for a full block
+    /// Samples written so far on each channel, counting the ones waiting for
+    /// a full block
     pub fn samples(&self) -> u64 {
-        (self.frames * BLOCK + self.pending.len()) as u64
+        (self.frames * BLOCK + self.pending.len() / self.channels) as u64
     }
 
-    /// Add 16-bit samples. Full blocks go to the file right away.
+    /// Add 16-bit samples, one for each channel in turn. Full blocks go to the
+    /// file right away.
     pub fn write(&mut self, samples: &[i32]) -> Result<(), String> {
+        debug_assert_eq!(samples.len() % self.channels, 0);
         self.pending.extend_from_slice(samples);
+        let size = BLOCK * self.channels;
         let mut done = 0;
-        while self.pending.len() - done >= BLOCK {
-            let block: Vec<i32> = self.pending[done..done + BLOCK].to_vec();
+        while self.pending.len() - done >= size {
+            let block: Vec<i32> = self.pending[done..done + size].to_vec();
             self.write_frame(&block)?;
-            done += BLOCK;
+            done += size;
         }
         self.pending.drain(..done);
         Ok(())
     }
 
     fn write_frame(&mut self, block: &[i32]) -> Result<(), String> {
-        if self.buffer.size() != block.len() {
-            self.buffer.resize(block.len());
+        let size = block.len() / self.channels;
+        if self.buffer.size() != size {
+            self.buffer.resize(size);
         }
         self.buffer
             .fill_interleaved(block)
@@ -123,19 +131,19 @@ impl FlacWriter {
         self.file
             .write_all(bytes)
             .map_err(|e| format!("Could not write the recording: {e}"))?;
-        let size = bytes.len();
+        let written = bytes.len();
         self.frame_sizes = Some(match self.frame_sizes {
-            Some((min, max)) => (min.min(size), max.max(size)),
-            None => (size, size),
+            Some((min, max)) => (min.min(written), max.max(written)),
+            None => (written, written),
         });
-        if block.len() == BLOCK {
+        if size == BLOCK {
             self.frames += 1;
         }
         Ok(())
     }
 
     /// Write what is left, then the header with the final length. Returns the
-    /// number of samples in the file.
+    /// number of samples on each channel.
     pub fn finish(mut self) -> Result<u64, String> {
         let total = self.samples();
         if !self.pending.is_empty() {
@@ -192,7 +200,7 @@ mod tests {
     fn the_file_says_how_long_it_is_and_is_smaller_than_the_samples() {
         let path = temp("length");
         let samples = tone(5 * RATE as usize + 123);
-        let mut writer = FlacWriter::create(&path).unwrap();
+        let mut writer = FlacWriter::create(&path, 1).unwrap();
         // As the mixer hands it over: a tenth of a second at a time
         for chunk in samples.chunks(1_600) {
             writer.write(chunk).unwrap();
@@ -213,7 +221,7 @@ mod tests {
     #[test]
     fn a_recording_cut_short_still_has_a_header_and_whole_frames() {
         let path = temp("cut");
-        let mut writer = FlacWriter::create(&path).unwrap();
+        let mut writer = FlacWriter::create(&path, 1).unwrap();
         writer.write(&tone(3 * BLOCK + 500)).unwrap();
         // No finish(): the app was killed
         drop(writer);
@@ -231,7 +239,7 @@ mod tests {
     #[test]
     fn an_empty_recording_is_a_valid_empty_file() {
         let path = temp("empty");
-        let writer = FlacWriter::create(&path).unwrap();
+        let writer = FlacWriter::create(&path, 1).unwrap();
         assert_eq!(writer.finish().unwrap(), 0);
         let (_, total, _) = header(&std::fs::read(&path).unwrap());
         assert_eq!(total, 0);

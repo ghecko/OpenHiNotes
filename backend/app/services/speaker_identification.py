@@ -726,6 +726,44 @@ async def identify_speakers(
     return updated, info
 
 
+def attribute_local_voice(
+    speakers: Dict[str, str],
+    matches: Optional[Dict[str, Dict]],
+    tracks: Dict[str, str],
+    owner_id: uuid.UUID,
+    owner_name: Optional[str],
+) -> Tuple[Dict[str, str], Dict[str, Dict]]:
+    """Name the only voice of the microphone after the person who recorded.
+
+    The desktop app keeps the microphone apart from the other end of the call
+    (``tracks``: label -> "mic" | "others"). One voice at the microphone is
+    its owner, no enrolment needed. Several are people around the same
+    microphone: which one is the owner is for the voice profiles to say, and
+    nothing is decided here. Neither is it when the voices already said
+    something: the speaker was recognised as someone, or the owner was
+    recognised in another speaker.
+
+    Pure function (no DB). The verdict is an ordinary "auto" one, that the
+    user confirms (which can enrol the voice) or rejects.
+    """
+    speakers, matches = dict(speakers), dict(matches or {})
+    local = [label for label in speakers if tracks.get(label) == "mic"]
+    if len(local) != 1 or not owner_name:
+        return speakers, matches
+    label = local[0]
+    known = {m.get("user_id") for m in matches.values() if m.get("status") == "auto"}
+    if matches.get(label, {}).get("status") == "auto" or str(owner_id) in known:
+        return speakers, matches
+    speakers[label] = owner_name
+    matches[label] = {
+        "user_id": str(owner_id),
+        "display_name": owner_name,
+        "status": "auto",
+        "source": "microphone",
+    }
+    return speakers, matches
+
+
 async def extract_speaker_sample(
     audio_path: str,
     segments: List[Dict],

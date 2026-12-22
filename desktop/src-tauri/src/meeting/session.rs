@@ -25,6 +25,9 @@
 //! loudspeakers). Each output is then recorded on a track of its own and
 //! they are all mixed: whichever carries the call, it is in the recording,
 //! and an output that plays nothing adds nothing.
+//!
+//! The microphone and the outputs stay apart in the file, on the first and
+//! the second channel.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +48,14 @@ pub const SOURCES: usize = 2;
 pub const OTHERS: usize = 0;
 /// The microphone
 pub const ME: usize = 1;
+/// The recording has two channels: the server tells the people in the room
+/// from those at the other end by the side they are on (`tracks=mic_others`
+/// for VoxHub, which expects the microphone first).
+const CHANNELS: usize = 2;
+const MIC_CHANNEL: usize = 0;
+const OTHERS_CHANNEL: usize = 1;
+/// The channel of each source, in the order of [`OTHERS`] and [`ME`]
+const PLACEMENT: [usize; SOURCES] = [OTHERS_CHANNEL, MIC_CHANNEL];
 /// What the user asks for to have every output recorded at once
 pub const EVERY_OUTPUT: &str = "*";
 
@@ -229,7 +240,7 @@ impl Engine {
             started,
             sources: Default::default(),
             outputs: Vec::new(),
-            mixer: Mixer::new(SOURCES),
+            mixer: Mixer::new(CHANNELS, &PLACEMENT),
             writer,
             mixed: Vec::new(),
             resampled: Vec::new(),
@@ -294,7 +305,7 @@ impl Engine {
             let index = match self.outputs.iter().position(|o| &o.name == name) {
                 Some(index) => index,
                 None => {
-                    let track = self.mixer.add_track();
+                    let track = self.mixer.add_track(OTHERS_CHANNEL);
                     self.outputs.push(Output {
                         name: name.clone(),
                         track,
@@ -587,7 +598,7 @@ impl Session {
         path: Option<PathBuf>,
     ) -> Result<Session, String> {
         let writer = match &path {
-            Some(path) => Some(FlacWriter::create(path)?),
+            Some(path) => Some(FlacWriter::create(path, CHANNELS)?),
             None => None,
         };
         let (messages, inbox) = mpsc::channel::<Message>();
@@ -815,7 +826,7 @@ mod tests {
             events,
             Instant::now(),
             preferred,
-            Some(FlacWriter::create(&path).unwrap()),
+            Some(FlacWriter::create(&path, CHANNELS).unwrap()),
         );
         Rig {
             engine,
