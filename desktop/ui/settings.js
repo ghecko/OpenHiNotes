@@ -3,6 +3,7 @@
 // at once. The API key only ever goes from this form to the app: what comes
 // back is the first characters of the saved key, to recognise it.
 
+import { createMicrophones } from './microphones.js';
 import { captureShortcut } from './shortcut.js';
 import { currentTab } from './tabs.js';
 
@@ -13,7 +14,6 @@ const form = $('form');
 const fields = {
   serverUrl: $('server-url'),
   apiKey: $('api-key'),
-  microphone: $('microphone'),
   language: $('language'),
   maxSeconds: $('max-seconds'),
   hotkey: $('hotkey'),
@@ -24,6 +24,7 @@ const fields = {
   correctHotkey: $('correct-hotkey'),
   eraseHotkey: $('erase-hotkey'),
   trailingSpace: $('trailing-space'),
+  keepFailed: $('keep-failed'),
   showAtStartup: $('show-at-startup'),
   pointerBadge: $('pointer-badge'),
   pointerBadgePosition: $('pointer-badge-position'),
@@ -38,6 +39,7 @@ let hasSavedKey = false;
 const hotkeys = { main: '', second: '', correct: '', erase: '' };
 /** Something in the form differs from what is saved */
 let unsaved = false;
+const microphones = createMicrophones();
 
 // The second shortcut offers the same languages as the first, after "Same as the first shortcut"
 for (const option of fields.language.options) {
@@ -108,7 +110,7 @@ function show(view) {
   const s = view.settings;
   fields.serverUrl.value = s.server_url;
   fields.apiKey.value = '';
-  fields.microphone.value = s.microphone;
+  microphones.show(s.microphones, s.microphones_never);
   setSelect(fields.language, s.language, s.language);
   setSelect(fields.maxSeconds, s.max_seconds, `${s.max_seconds} seconds`);
   hotkeys.main = s.hotkey;
@@ -133,6 +135,7 @@ function show(view) {
   setWidgetStyle(s.widget_style);
   setRadio('tray-click', s.tray_click);
   fields.trailingSpace.checked = s.trailing_space;
+  fields.keepFailed.checked = s.keep_failed;
   fields.showAtStartup.checked = s.show_at_startup;
   renderWidgetChoices();
   fields.pointerBadge.checked = s.pointer_badge;
@@ -150,7 +153,7 @@ function collect() {
   return {
     settings: {
       server_url: fields.serverUrl.value,
-      microphone: fields.microphone.value,
+      keep_failed: fields.keepFailed.checked,
       language: fields.language.value,
       hotkey: hotkeys.main,
       hotkey_mode: radio('hotkey-mode') || 'toggle',
@@ -178,18 +181,6 @@ function collect() {
 /** The server sends UTC times without a zone suffix. */
 function serverDate(value) {
   return new Date(/(Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : `${value}Z`);
-}
-
-async function loadMicrophones() {
-  const list = $('microphones');
-  try {
-    const devices = await invoke('list_microphones');
-    list.replaceChildren(
-      ...devices.map((device) => new Option(device.is_default ? `${device.name} (Windows default)` : device.name, device.name)),
-    );
-  } catch {
-    list.replaceChildren();
-  }
 }
 
 $('test').addEventListener('click', async () => {
@@ -285,8 +276,6 @@ for (const choice of document.querySelectorAll('input[name="widget-where"], inpu
   choice.addEventListener('change', renderWidgetChoices);
 }
 $('close').addEventListener('click', () => invoke('close_settings'));
-fields.microphone.addEventListener('focus', loadMicrophones);
 
 invoke('get_settings').then(show);
-loadMicrophones();
 renderFooter();

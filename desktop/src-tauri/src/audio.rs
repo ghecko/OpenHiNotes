@@ -13,72 +13,46 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
-use serde::Serialize;
 
 pub const TARGET_RATE: u32 = 16_000;
 /// Longest wait for the device's last block of audio when a recording stops
 const TAIL_WAIT: Duration = Duration::from_millis(500);
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct InputDevice {
-    pub name: String,
-    pub is_default: bool,
-}
+/// A recording that never gets louder than this holds no voice
+pub const SILENCE_PEAK: f32 = 0.003;
+/// Nothing above this is a microphone that is off or muted: one that is on
+/// delivers more than that in a quiet room. A few steps of 16-bit audio.
+pub const MUTED_PEAK: f32 = 0.0002;
 
-fn device_name(device: &cpal::Device) -> Option<String> {
+pub(crate) fn device_name(device: &cpal::Device) -> Option<String> {
     device.description().ok().map(|d| d.name().to_string())
 }
 
-/// The microphones Windows offers right now.
-pub fn list_input_devices() -> Vec<InputDevice> {
+/// The names of the microphones the system offers right now, and of its
+/// default one.
+pub fn input_names() -> (Vec<String>, Option<String>) {
     let host = cpal::default_host();
     let default = host.default_input_device().as_ref().and_then(device_name);
-    let mut devices: Vec<InputDevice> = match host.input_devices() {
-        Ok(found) => found
-            .filter_map(|d| device_name(&d))
-            .map(|name| InputDevice {
-                is_default: Some(&name) == default.as_ref(),
-                name,
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    devices.dedup_by(|a, b| a.name == b.name);
-    devices
-}
-
-/// Index of the device to record from: the first whose name contains
-/// `preferred` (case-insensitive), or None to use the system default.
-pub fn pick_by_name(names: &[String], preferred: &str) -> Option<usize> {
-    let wanted = preferred.trim().to_lowercase();
-    if wanted.is_empty() {
-        return None;
-    }
-    names
-        .iter()
-        .position(|n| n.to_lowercase().contains(&wanted))
-}
-
-fn pick_device(host: &cpal::Host, preferred: &str) -> Result<cpal::Device, String> {
-    if !preferred.trim().is_empty() {
-        if let Ok(found) = host.input_devices() {
-            let devices: Vec<cpal::Device> = found.collect();
-            let names: Vec<String> = devices
-                .iter()
-                .map(|d| device_name(d).unwrap_or_default())
-                .collect();
-            if let Some(index) = pick_by_name(&names, preferred) {
-                return Ok(devices
-                    .into_iter()
-                    .nth(index)
-                    .expect("index comes from this list"));
-            }
+    let mut names: Vec<String> = Vec::new();
+    for name in host
+        .input_devices()
+        .into_iter()
+        .flatten()
+        .filter_map(|device| device_name(&device))
+    {
+        if !names.contains(&name) {
+            names.push(name);
         }
-        // The preferred microphone is not plugged in (the HiDock stayed at the
-        // office): record with the default one rather than fail.
     }
+    (names, default)
+}
+
+/// The microphone with exactly this name.
+pub(crate) fn input_device(host: &cpal::Host, name: &str) -> Option<cpal::Device> {
+    let is_it = |device: &cpal::Device| device_name(device).as_deref() == Some(name);
     host.default_input_device()
-        .ok_or_else(|| "No microphone found".to_string())
+        .filter(is_it)
+        .or_else(|| host.input_devices().ok()?.find(is_it))
 }
 
 /// What a finished capture holds: mono samples at the device's own rate.
@@ -101,11 +75,32 @@ impl Recording {
         self.samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()))
     }
 
+    /// Seconds during which something was heard, counted in steps of 10 ms.
+    pub fn voiced_seconds(&self) -> f32 {
+        let step = (self.sample_rate / 100).max(1) as usize;
+        let voiced = self
+            .samples
+            .chunks(step)
+            .filter(|block| block.iter().any(|s| s.abs() >= SILENCE_PEAK))
+            .count();
+        voiced as f32 / 100.0
+    }
+
     /// The WAV file to upload: 16-bit mono, 16 kHz when the device rate allows.
     pub fn to_wav(&self) -> Vec<u8> {
         let (samples, rate) = downsample(&self.samples, self.sample_rate);
         encode_wav(&samples, rate)
     }
+}
+
+/// What a capture has received so far, in samples per channel.
+#[derive(Default)]
+struct Counts {
+    delivered: AtomicU64,
+    /// In blocks louder than what a muted microphone sends
+    sounding: AtomicU64,
+    /// In blocks loud enough to hold a voice
+    voiced: AtomicU64,
 }
 
 /// A capture in progress.
@@ -115,38 +110,46 @@ pub struct Recorder {
     level: Arc<AtomicU32>,
     /// Audio blocks received so far
     blocks: Arc<AtomicU64>,
-    /// When the first block was noticed
-    live_since: Mutex<Option<Instant>>,
+    counts: Arc<Counts>,
+    sample_rate: u32,
+    opened: Instant,
     pub device_name: String,
 }
 
 impl Recorder {
-    /// Open the microphone and start capturing. Fails right away if no
-    /// microphone can be opened.
-    pub fn start(preferred_microphone: &str) -> Result<Recorder, String> {
+    /// Open the microphone with this name and start capturing. Fails right
+    /// away if it cannot be opened.
+    pub fn open(name: &str) -> Result<Recorder, String> {
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
-        let (ready_tx, ready_rx) = mpsc::channel::<Result<String, String>>();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<u32, String>>();
         let level = Arc::new(AtomicU32::new(0));
         let blocks = Arc::new(AtomicU64::new(0));
-        let (thread_level, thread_blocks) = (level.clone(), blocks.clone());
-        let preferred = preferred_microphone.to_string();
+        let counts = Arc::new(Counts::default());
+        let meters = Meters {
+            level: level.clone(),
+            blocks: blocks.clone(),
+            counts: counts.clone(),
+        };
+        let wanted = name.to_string();
 
         let thread = std::thread::Builder::new()
             .name("capture".into())
-            .spawn(move || capture(&preferred, thread_level, thread_blocks, ready_tx, stop_rx))
+            .spawn(move || capture(&wanted, meters, ready_tx, stop_rx))
             .map_err(|e| format!("Could not start the capture thread: {e}"))?;
 
         match ready_rx.recv_timeout(Duration::from_secs(8)) {
-            Ok(Ok(device_name)) => Ok(Recorder {
+            Ok(Ok(sample_rate)) => Ok(Recorder {
                 stop: stop_tx,
                 thread: Some(thread),
                 level,
                 blocks,
-                live_since: Mutex::new(None),
-                device_name,
+                counts,
+                sample_rate,
+                opened: Instant::now(),
+                device_name: name.to_string(),
             }),
             Ok(Err(message)) => Err(message),
-            Err(_) => Err("The microphone did not start".into()),
+            Err(_) => Err(format!("{name}: the microphone did not start")),
         }
     }
 
@@ -162,16 +165,28 @@ impl Recorder {
         self.blocks.load(Ordering::Relaxed) > 0
     }
 
-    /// How long the microphone has been delivering audio.
-    pub fn elapsed(&self) -> Duration {
-        if !self.is_live() {
-            return Duration::ZERO;
-        }
-        self.live_since
-            .lock()
-            .unwrap()
-            .get_or_insert_with(Instant::now)
-            .elapsed()
+    /// Time since the microphone was opened.
+    pub fn age(&self) -> Duration {
+        self.opened.elapsed()
+    }
+
+    fn seconds(&self, count: &AtomicU64) -> f32 {
+        count.load(Ordering::Relaxed) as f32 / self.sample_rate.max(1) as f32
+    }
+
+    /// Seconds of audio received so far.
+    pub fn delivered(&self) -> f32 {
+        self.seconds(&self.counts.delivered)
+    }
+
+    /// Seconds of it that a muted microphone would not have sent.
+    pub fn sounding(&self) -> f32 {
+        self.seconds(&self.counts.sounding)
+    }
+
+    /// Seconds of it that are loud enough to hold a voice.
+    pub fn voiced(&self) -> f32 {
+        self.seconds(&self.counts.voiced)
     }
 
     /// Stop capturing and return what was recorded. Blocks briefly.
@@ -189,20 +204,28 @@ impl Recorder {
 // Dropping a Recorder without calling stop() (a cancelled dictation) closes
 // the channel: the capture thread sees it, ends, and the audio is discarded.
 
-fn capture(
-    preferred: &str,
+/// What a capture tells while it runs.
+#[derive(Clone)]
+struct Meters {
     level: Arc<AtomicU32>,
     blocks: Arc<AtomicU64>,
-    ready: mpsc::Sender<Result<String, String>>,
+    counts: Arc<Counts>,
+}
+
+fn capture(
+    name: &str,
+    meters: Meters,
+    ready: mpsc::Sender<Result<u32, String>>,
     stop: mpsc::Receiver<()>,
 ) -> Result<Recording, String> {
     let buffer = Arc::new(Mutex::new(Vec::<f32>::new()));
     let failure = Arc::new(Mutex::new(None::<String>));
+    let blocks = meters.blocks.clone();
 
-    let opened = (|| -> Result<(cpal::Stream, String, u32), String> {
+    let opened = (|| -> Result<(cpal::Stream, u32), String> {
         let host = cpal::default_host();
-        let device = pick_device(&host, preferred)?;
-        let name = device_name(&device).unwrap_or_else(|| "Microphone".into());
+        let device =
+            input_device(&host, name).ok_or_else(|| format!("{name} is no longer there"))?;
         let config = device
             .default_input_config()
             .map_err(|e| format!("{name}: {e}"))?;
@@ -210,13 +233,7 @@ fn capture(
         let rate = config.sample_rate();
         let format = config.sample_format();
         let stream_config: cpal::StreamConfig = config.into();
-        let args = (
-            channels,
-            buffer.clone(),
-            level.clone(),
-            failure.clone(),
-            blocks.clone(),
-        );
+        let args = (channels, buffer.clone(), failure.clone(), meters.clone());
         let stream = match format {
             SampleFormat::F32 => build_stream::<f32>(&device, stream_config, args),
             SampleFormat::I16 => build_stream::<i16>(&device, stream_config, args),
@@ -228,13 +245,13 @@ fn capture(
         }
         .map_err(|e| format!("{name}: {e}"))?;
         stream.play().map_err(|e| format!("{name}: {e}"))?;
-        Ok((stream, name, rate))
+        Ok((stream, rate))
     })();
 
-    let (stream, _name, sample_rate) = match opened {
-        Ok((stream, name, rate)) => {
-            let _ = ready.send(Ok(name.clone()));
-            (stream, name, rate)
+    let (stream, sample_rate) = match opened {
+        Ok((stream, rate)) => {
+            let _ = ready.send(Ok(rate));
+            (stream, rate)
         }
         Err(message) => {
             let _ = ready.send(Err(message.clone()));
@@ -285,9 +302,8 @@ fn capture(
 type StreamArgs = (
     usize,
     Arc<Mutex<Vec<f32>>>,
-    Arc<AtomicU32>,
     Arc<Mutex<Option<String>>>,
-    Arc<AtomicU64>,
+    Meters,
 );
 
 fn build_stream<T>(
@@ -299,7 +315,7 @@ where
     T: SizedSample,
     f32: FromSample<T>,
 {
-    let (channels, buffer, level, failure, blocks) = args;
+    let (channels, buffer, failure, meters) = args;
     device.build_input_stream(
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| {
@@ -312,8 +328,17 @@ where
                 peak = peak.max(mono.abs());
                 out.push(mono);
             }
-            level.store(peak.to_bits(), Ordering::Relaxed);
-            blocks.fetch_add(1, Ordering::Relaxed);
+            let samples = (data.len() / channels) as u64;
+            let counts = &meters.counts;
+            counts.delivered.fetch_add(samples, Ordering::Relaxed);
+            if peak >= MUTED_PEAK {
+                counts.sounding.fetch_add(samples, Ordering::Relaxed);
+            }
+            if peak >= SILENCE_PEAK {
+                counts.voiced.fetch_add(samples, Ordering::Relaxed);
+            }
+            meters.level.store(peak.to_bits(), Ordering::Relaxed);
+            meters.blocks.fetch_add(1, Ordering::Relaxed);
         },
         move |error: cpal::Error| {
             use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
@@ -439,21 +464,14 @@ mod tests {
     }
 
     #[test]
-    fn the_preferred_microphone_is_found_by_part_of_its_name() {
-        let names: Vec<String> = [
-            "Microphone (Realtek Audio)",
-            "Microphone (2- HiDock H1)",
-            "Headset (Jabra)",
-        ]
-        .map(String::from)
-        .to_vec();
-        assert_eq!(pick_by_name(&names, "hidock"), Some(1));
-        assert_eq!(pick_by_name(&names, "  JABRA "), Some(2));
-        assert_eq!(pick_by_name(&names, ""), None);
-        assert_eq!(
-            pick_by_name(&names, "HiDock P1"),
-            None,
-            "not plugged in: the caller falls back to the default"
-        );
+    fn seconds_of_voice_leave_the_silence_out() {
+        let mut samples = vec![0.0; 48_000];
+        samples.extend(vec![0.05; 24_000]);
+        samples.extend(vec![0.001; 48_000]); // a quiet room
+        let recording = Recording {
+            samples,
+            sample_rate: 48_000,
+        };
+        assert!((recording.voiced_seconds() - 0.5).abs() < 0.02);
     }
 }

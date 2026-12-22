@@ -6,12 +6,13 @@ use tauri::{AppHandle, Manager, PhysicalPosition, State, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::api::{self, ApiClient, Identity};
-use crate::audio::{self, InputDevice};
+use crate::audio;
 use crate::config::{self, BadgePosition, BadgeSize, Settings, Trigger};
 use crate::controller::{self, Controller, Phase, Status};
 use crate::meeting::capture::DeviceInfo;
 use crate::meeting::session::{ME, OTHERS};
 use crate::meeting::{self, MeetingStatus};
+use crate::microphones::{self, Choice, Overview};
 use crate::{badge, hotkey, inject, tray, widget};
 
 #[tauri::command]
@@ -196,6 +197,9 @@ pub fn save_settings(app: AppHandle, form: SettingsForm) -> Result<SettingsView,
     // The small window's position is not part of the form, nor is what the
     // Meeting tab sets: there, a change applies at once
     settings.widget_position = previous.widget_position;
+    // ... nor the list of microphones, for the same reason
+    settings.microphones = previous.microphones.clone();
+    settings.microphones_never = previous.microphones_never.clone();
     settings.meeting_output = previous.meeting_output.clone();
     settings.meeting_microphone = previous.meeting_microphone.clone();
     settings.meeting_keep_audio = previous.meeting_keep_audio;
@@ -307,12 +311,72 @@ pub async fn test_connection(
     })
 }
 
+/// What the two lists of the window mean with the microphones that are
+/// plugged in right now.
 #[tauri::command]
-pub async fn list_microphones() -> Result<Vec<InputDevice>, String> {
+pub async fn microphones_overview(
+    order: Vec<String>,
+    never: Vec<String>,
+) -> Result<Overview, String> {
     // Asking Windows for its devices can take a moment: keep it off the UI thread
-    tauri::async_runtime::spawn_blocking(audio::list_input_devices)
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let (names, default) = audio::input_names();
+        microphones::overview(&Choice { order, never }, &names, default.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Change the two lists, at once: the next dictation uses them, and so does
+/// a meeting recording in progress.
+#[tauri::command]
+pub fn set_microphones(
+    app: AppHandle,
+    order: Vec<String>,
+    never: Vec<String>,
+) -> Result<(), String> {
+    app.state::<Controller>().update_settings(|settings| {
+        settings.microphones = config::cleaned_names(order);
+        settings.microphones_never = config::cleaned_names(never);
+    })?;
+    meeting::microphones_changed(&app);
+    Ok(())
+}
+
+/// Have one of the dictations that did not go through transcribed.
+#[tauri::command]
+pub fn unsent_send(app: AppHandle, file: String) -> Result<(), String> {
+    controller::send_unsent(&app, &file)
+}
+
+#[tauri::command]
+pub fn unsent_discard(app: AppHandle, file: String) -> Result<(), String> {
+    app.state::<Controller>().discard_unsent(&file)?;
+    controller::publish(&app);
+    Ok(())
+}
+
+/// Show a folder of recordings in the file manager: "dictations" or
+/// "meetings".
+#[tauri::command]
+pub fn open_folder(app: AppHandle, which: String) -> Result<(), String> {
+    let folder = match which.as_str() {
+        "dictations" => app.state::<Controller>().unsent_folder(),
+        "meetings" => meeting::folder(&app),
+        _ => return Err("No such folder".into()),
+    };
+    let failed = |e: std::io::Error| format!("Could not open {}: {e}", folder.display());
+    std::fs::create_dir_all(&folder).map_err(failed)?;
+    let manager = if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(manager)
+        .arg(&folder)
+        .spawn()
+        .map(|_| ())
+        .map_err(failed)
 }
 
 /// The small window asks when it loads, and it can load before the app has

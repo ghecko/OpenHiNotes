@@ -885,6 +885,74 @@ body.settings {
   color: var(--muted);
 }
 
+/* ── The microphones, and the recordings that were not sent ───────── */
+
+.settings h3 {
+  margin: 14px 0 0;
+  font-size: 13px;
+}
+
+.settings .actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings .recordings .actions {
+  gap: 12px;
+}
+
+.settings .devices ol,
+.settings .devices ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings .devices li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1px 12px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.settings .devices li:first-child {
+  border-top: 0;
+}
+
+.settings .devices li.none {
+  display: block;
+  color: var(--muted);
+}
+
+.settings .devices .name {
+  overflow-wrap: anywhere;
+}
+
+.settings .devices .state {
+  grid-column: 1;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.settings .devices .state[data-kind='used'] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.settings .devices .actions {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+}
+
+.settings .devices .actions button {
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
 /* ── The Meeting tab ──────────────────────────────────────────────── */
 
 .meeting .record-row {
@@ -943,17 +1011,17 @@ body.settings {
   display: none;
 }
 
-.meeting .hint.first {
+.settings .hint.first {
   margin-top: 0;
 }
 
-.meeting #waiting {
+.settings .recordings {
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
-.meeting #waiting li {
+.settings .recordings li {
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 2px 12px;
@@ -962,21 +1030,22 @@ body.settings {
   font-size: 13px;
 }
 
-.meeting #waiting li:first-child {
+.settings .recordings li:first-child {
   border-top: 0;
 }
 
-.meeting #waiting .state {
+.settings .recordings .state {
   grid-column: 1;
   font-size: 12px;
   color: var(--muted);
 }
 
-.meeting #waiting .state[data-kind='error'] {
+.settings .recordings .state[data-kind='error'] {
   color: #b91c1c;
 }
 
-.meeting #waiting button {
+.settings .recordings li > button,
+.settings .recordings .actions {
   grid-column: 2;
   grid-row: 1 / span 2;
   align-self: center;

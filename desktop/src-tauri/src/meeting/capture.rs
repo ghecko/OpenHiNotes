@@ -9,7 +9,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -17,6 +17,8 @@ use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use serde::Serialize;
 
 use super::session::{Devices, Message, ME, OTHERS};
+use crate::audio;
+use crate::microphones::{self, Choice};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct DeviceInfo {
@@ -83,19 +85,17 @@ pub fn list(source: usize) -> Vec<DeviceInfo> {
 
 /// Which of `names` the user means by `preferred`: the device with exactly
 /// that name (what the list of the window gives), else the first whose name
-/// contains it ("HiDock"). None: the default device.
+/// contains it ("HiDock"). None: no device in particular.
 pub fn pick_by_name(names: &[String], preferred: &str) -> Option<usize> {
-    let wanted = preferred.trim();
-    if wanted.is_empty() {
-        return None;
-    }
-    names
-        .iter()
-        .position(|name| name == wanted)
-        .or_else(|| crate::audio::pick_by_name(names, wanted))
+    microphones::find(names, preferred)
 }
 
-fn pick(host: &cpal::Host, source: usize, preferred: &str) -> Result<cpal::Device, String> {
+fn pick(
+    host: &cpal::Host,
+    source: usize,
+    preferred: &str,
+    choice: &Choice,
+) -> Result<cpal::Device, String> {
     let devices = candidates(host, source);
     let names: Vec<String> = devices
         .iter()
@@ -107,14 +107,37 @@ fn pick(host: &cpal::Host, source: usize, preferred: &str) -> Result<cpal::Devic
             .nth(index)
             .expect("index comes from this list"));
     }
-    // The preferred device is not there (the headset stayed in the bag):
-    // record with the default one rather than not at all. The window shows
-    // which device is in use.
+    // No device in particular, or it is not there (the headset stayed in the
+    // bag): the first microphone of the user's list, or the default device,
+    // rather than nothing at all. The window shows which device is in use.
+    if source == ME {
+        let default = default_of(host, source).as_ref().and_then(name_of);
+        return match choice.plan(&names, default.as_deref()).first {
+            Some(name) => audio::input_device(host, &name).ok_or_else(|| nothing_to_open(source)),
+            None => Err(choice.nothing_to_open(&names)),
+        };
+    }
     default_of(host, source).ok_or_else(|| nothing_to_open(source))
 }
 
 /// The devices of this computer.
-pub struct SystemDevices;
+#[derive(Default)]
+pub struct SystemDevices {
+    /// The microphones the user wants, and the ones they do not
+    choice: Mutex<Choice>,
+}
+
+impl SystemDevices {
+    /// A recording in progress follows, like it does when a device is
+    /// plugged in.
+    pub fn set_choice(&self, choice: Choice) {
+        *self.choice.lock().unwrap() = choice;
+    }
+
+    fn choice(&self) -> Choice {
+        self.choice.lock().unwrap().clone()
+    }
+}
 
 impl Devices for SystemDevices {
     fn open(
@@ -126,7 +149,7 @@ impl Devices for SystemDevices {
         events: Sender<Message>,
     ) -> Box<dyn Send> {
         let (stop, stopped) = mpsc::channel::<()>();
-        let preferred = preferred.to_string();
+        let (preferred, choice) = (preferred.to_string(), self.choice());
         let spawned = std::thread::Builder::new()
             .name(
                 if source == ME {
@@ -138,7 +161,11 @@ impl Devices for SystemDevices {
             )
             .spawn({
                 let events = events.clone();
-                move || capture(source, &preferred, attempt, started, events, stopped)
+                move || {
+                    capture(
+                        source, &preferred, &choice, attempt, started, events, stopped,
+                    )
+                }
             });
         if let Err(error) = spawned {
             let _ = events.send(Message::Failed {
@@ -152,7 +179,7 @@ impl Devices for SystemDevices {
     }
 
     fn wanted(&self, source: usize, preferred: &str) -> Option<String> {
-        pick(&cpal::default_host(), source, preferred)
+        pick(&cpal::default_host(), source, preferred, &self.choice())
             .ok()
             .as_ref()
             .and_then(name_of)
@@ -168,6 +195,7 @@ impl Devices for SystemDevices {
 fn capture(
     source: usize,
     preferred: &str,
+    choice: &Choice,
     attempt: u64,
     started: Instant,
     events: Sender<Message>,
@@ -184,7 +212,7 @@ fn capture(
 
     let opened = (|| -> Result<(cpal::Stream, String, u32), String> {
         let host = cpal::default_host();
-        let device = pick(&host, source, preferred)?;
+        let device = pick(&host, source, preferred, choice)?;
         let name = name_of(&device).unwrap_or_else(|| "Audio device".into());
         // An output opened for reading is recorded in the format it plays in
         let config = if source == OTHERS {

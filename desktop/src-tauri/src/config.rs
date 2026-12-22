@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::microphones::Choice;
+
 /// What the hotkey does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -130,9 +132,18 @@ pub enum Correction {
 pub struct Settings {
     /// Base URL of the OpenHiNotes instance, without `/api`
     pub server_url: String,
-    /// Part of a microphone's name ("HiDock" matches the H1 and the P1).
-    /// Empty = the Windows default input device.
-    pub microphone: String,
+    /// The microphones to use, the preferred one first: names, or parts of
+    /// names ("HiDock" matches the H1 and the P1). The first one plugged in
+    /// is used; none = the Windows default input device.
+    pub microphones: Vec<String>,
+    /// Names of the microphones never to be used
+    pub microphones_never: Vec<String>,
+    /// The single microphone of the settings files written before there was
+    /// a list. Read once, as a list of one.
+    #[serde(rename = "microphone", skip_serializing)]
+    pub(crate) old_microphone: String,
+    /// Write the recording of a dictation that fails to the app's folder
+    pub keep_failed: bool,
     /// Language code sent to the server ("fr", "en", ...). Empty = detect.
     pub language: String,
     /// Global shortcut, e.g. "Ctrl+Alt+Space". Empty = none.
@@ -186,7 +197,10 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             server_url: String::new(),
-            microphone: String::new(),
+            microphones: Vec::new(),
+            microphones_never: Vec::new(),
+            old_microphone: String::new(),
+            keep_failed: true,
             language: String::new(),
             hotkey: "Ctrl+Alt+Space".into(),
             hotkey_mode: HotkeyMode::Toggle,
@@ -223,7 +237,12 @@ impl Settings {
     /// Trim what the user typed and keep numbers in range.
     pub fn cleaned(mut self) -> Self {
         self.server_url = self.server_url.trim().to_string();
-        self.microphone = self.microphone.trim().to_string();
+        let old_microphone = std::mem::take(&mut self.old_microphone);
+        if self.microphones.is_empty() {
+            self.microphones.push(old_microphone);
+        }
+        self.microphones = cleaned_names(self.microphones);
+        self.microphones_never = cleaned_names(self.microphones_never);
         self.language = self.language.trim().to_lowercase();
         if self.language == "auto" {
             self.language.clear();
@@ -241,6 +260,13 @@ impl Settings {
         self.meeting_microphone = self.meeting_microphone.trim().to_string();
         self.meeting_hotkey = self.meeting_hotkey.trim().to_string();
         self
+    }
+
+    pub fn microphone_choice(&self) -> Choice {
+        Choice {
+            order: self.microphones.clone(),
+            never: self.microphones_never.clone(),
+        }
     }
 
     /// Language sent to the server for a dictation started by `trigger`.
@@ -277,6 +303,18 @@ impl Settings {
         fs::write(&tmp, json).map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
         fs::rename(&tmp, &path).map_err(|e| format!("Could not write {}: {e}", path.display()))
     }
+}
+
+/// Trimmed, without the empty ones and the ones that are there twice.
+pub fn cleaned_names(names: Vec<String>) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for name in names {
+        let name = name.trim();
+        if !name.is_empty() && !kept.iter().any(|k| k.eq_ignore_ascii_case(name)) {
+            kept.push(name.to_string());
+        }
+    }
+    kept
 }
 
 fn settings_path(dir: &Path) -> PathBuf {
@@ -363,6 +401,8 @@ mod tests {
         assert!(!s.second_send);
         assert!(!s.presses_enter(Trigger::Main));
         assert!(!s.presses_enter(Trigger::Second));
+        // ... before failed dictations were kept as files
+        assert!(s.keep_failed);
         // ... before the small window had other shapes than its bar
         assert_eq!(s.widget_style, WidgetStyle::Bar);
         // ... and before meetings were recorded: every output, the default
@@ -396,6 +436,25 @@ mod tests {
             "{json}"
         );
         assert!(json.contains(r#""pointer_badge_size":"medium""#), "{json}");
+    }
+
+    #[test]
+    fn the_microphone_of_an_older_version_becomes_a_list_of_one() {
+        let s: Settings =
+            serde_json::from_str(r#"{"microphone": " HiDock ", "hotkey": "F9"}"#).unwrap();
+        let s = s.cleaned();
+        assert_eq!(s.microphones, ["HiDock"]);
+        assert_eq!(s.hotkey, "F9");
+        // Written back as a list only: once emptied, the list stays empty
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains(r#""microphone":"#), "{json}");
+        let none: Settings = serde_json::from_str(r#"{"microphone": ""}"#).unwrap();
+        assert!(none.cleaned().microphones.is_empty());
+        // A list wins over what is left of the older version
+        let both: Settings =
+            serde_json::from_str(r#"{"microphone": "Old", "microphones": ["A", " a", ""]}"#)
+                .unwrap();
+        assert_eq!(both.cleaned().microphones, ["A"]);
     }
 
     #[test]
@@ -471,7 +530,9 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let s = Settings {
             server_url: "https://notes.example".into(),
-            microphone: "HiDock".into(),
+            microphones: vec!["HiDock".into(), "Microphone Array".into()],
+            microphones_never: vec!["Microphone (Dock)".into()],
+            keep_failed: false,
             output: OutputMode::Paste,
             hotkey_mode: HotkeyMode::Hold,
             second_hotkey: "Ctrl+Alt+Enter".into(),

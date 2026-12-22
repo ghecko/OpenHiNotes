@@ -16,7 +16,9 @@ mod history;
 mod hotkey;
 pub mod inject;
 pub mod meeting;
+pub mod microphones;
 mod tray;
+mod unsent;
 mod widget;
 
 use tauri::{Manager, RunEvent, WindowEvent};
@@ -63,7 +65,11 @@ pub fn run() {
             commands::preview_badge,
             commands::forget_api_key,
             commands::test_connection,
-            commands::list_microphones,
+            commands::microphones_overview,
+            commands::set_microphones,
+            commands::unsent_send,
+            commands::unsent_discard,
+            commands::open_folder,
             commands::meeting_status,
             commands::meeting_watch,
             commands::meeting_set_hotkey,

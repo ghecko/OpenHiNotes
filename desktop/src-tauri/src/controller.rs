@@ -10,7 +10,9 @@
 //!
 //! A recording is never thrown away because the server could not be reached:
 //! from the moment it is sent it is kept in memory until its text has come
-//! back, so it can be sent again after a failure or a cancelled wait.
+//! back, so it can be sent again after a failure or a cancelled wait. Once
+//! it has failed it is also a file (see `unsent`), unless the user does not
+//! want that, and the Dictation tab lists it.
 //!
 //! The last few texts are kept too (in memory only), to be copied again, and
 //! the last one can be erased from the window it was typed into for a short
@@ -32,17 +34,17 @@ use tauri::async_runtime::{self, JoinHandle};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::api::{self, ApiClient, ApiError};
-use crate::audio::Recorder;
+use crate::audio::{MUTED_PEAK, SILENCE_PEAK};
 use crate::config::{self, Correction, OutputMode, Settings, Trigger, WidgetStyle, SHORTCUTS};
 use crate::focus::WindowId;
 use crate::history::History;
 use crate::inject::{self, Delivery};
+use crate::microphones::{Choice, Microphones};
+use crate::unsent::{Entry, Unsent};
 use crate::{badge, diag, focus, tray, widget};
 
 /// Shorter than this is a slip of the finger, not a dictation
 const MIN_SECONDS: f32 = 0.4;
-/// A recording that never gets louder than this is a muted or dead microphone
-const SILENCE_PEAK: f32 = 0.003;
 /// Two presses closer than this are one press (key bounce, double click)
 const DEBOUNCE: Duration = Duration::from_millis(250);
 /// An opened microphone that has sent nothing after this long never will
@@ -106,6 +108,8 @@ pub struct Status {
     pub correction_error: Option<String>,
     /// A recording was sent but its text never came back: it can be sent again
     pub can_retry: bool,
+    /// The recordings that did not go through, as files, most recent first
+    pub unsent: Vec<Entry>,
     /// How the small window stays out of the way (settings)
     pub widget_style: WidgetStyle,
 }
@@ -119,6 +123,11 @@ struct Level {
     level: f32,
     seconds: f32,
     max_seconds: u32,
+    /// The microphone that is heard now
+    device: String,
+    /// The preferred one, when it is silent (muted by the meeting
+    /// application, say) and another one is used
+    silent: Option<String>,
 }
 
 struct Inner {
@@ -131,7 +140,7 @@ struct Inner {
     /// What started the dictation in progress, or the last one
     trigger: Trigger,
     phase: Phase,
-    recorder: Option<Recorder>,
+    microphones: Option<Microphones>,
     /// Goes up at every start, stop and cancel. Background work remembers the
     /// value it started with and drops its result if it changed meanwhile.
     generation: u64,
@@ -157,6 +166,10 @@ struct Inner {
     /// Cleared when a transcription succeeds, replaced when a newer recording
     /// is sent.
     pending: Option<Kept>,
+    /// `pending` is the recording of the dictation in progress, not one left
+    /// by an earlier dictation
+    sending: bool,
+    unsent: Unsent,
     last_press: Option<Instant>,
 }
 
@@ -167,6 +180,8 @@ struct Kept {
     wav: Vec<u8>,
     /// What started it: a new attempt keeps its language and its ending
     trigger: Trigger,
+    /// Its file, once it has failed
+    file: Option<String>,
 }
 
 /// What it takes to take a dictation back out of the window it went into,
@@ -234,6 +249,7 @@ impl Inner {
             corrected: self.corrected,
             correction_error: self.correction_error.clone(),
             can_retry: self.pending.is_some(),
+            unsent: self.unsent.entries().to_vec(),
             widget_style: self.settings.widget_style,
         }
     }
@@ -260,6 +276,39 @@ impl Inner {
         self.forget_result();
     }
 
+    /// The dictation in progress did not go through: write its recording to
+    /// the folder, or write down why it failed again. Nothing to do when it
+    /// ended before there was a recording to send.
+    fn keep_as_file(&mut self, reason: &str) {
+        if !std::mem::take(&mut self.sending) {
+            return;
+        }
+        let Some(kept) = &mut self.pending else {
+            return;
+        };
+        match &kept.file {
+            Some(file) => self.unsent.failed_again(file, reason),
+            None => {
+                if self.settings.keep_failed {
+                    let now = chrono::Local::now();
+                    // Not written (the disk is full): it is still in memory
+                    match self.unsent.add(&kept.wav, kept.trigger, reason, now) {
+                        Ok(file) => kept.file = Some(file),
+                        Err(error) => diag!("a failed dictation could not be written: {error}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The text of the recording that was sent is there.
+    fn sent(&mut self) {
+        self.sending = false;
+        if let Some(file) = self.pending.take().and_then(|kept| kept.file) {
+            let _ = self.unsent.remove(&file);
+        }
+    }
+
     fn clear_note(&mut self) {
         self.message = None;
         self.is_error = false;
@@ -282,6 +331,7 @@ pub struct Controller {
 impl Controller {
     pub fn new(config_dir: PathBuf) -> Self {
         let settings = Settings::load(&config_dir);
+        let unsent = Unsent::open(&config_dir);
         Self {
             inner: Mutex::new(Inner {
                 config_dir,
@@ -290,7 +340,7 @@ impl Controller {
                 hotkeys_active: [false; SHORTCUTS],
                 trigger: Trigger::Main,
                 phase: Phase::Idle,
-                recorder: None,
+                microphones: None,
                 generation: 0,
                 task: None,
                 device: None,
@@ -306,6 +356,8 @@ impl Controller {
                 corrected: None,
                 correction_error: None,
                 pending: None,
+                sending: false,
+                unsent,
                 last_press: None,
             }),
         }
@@ -396,6 +448,25 @@ impl Controller {
         Ok(())
     }
 
+    /// The folder of the dictations that did not go through.
+    pub fn unsent_folder(&self) -> PathBuf {
+        self.inner.lock().unwrap().unsent.dir().to_path_buf()
+    }
+
+    /// Delete one of them.
+    pub fn discard_unsent(&self, file: &str) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap();
+        let in_use = |kept: &Kept| kept.file.as_deref() == Some(file);
+        if inner.pending.as_ref().is_some_and(in_use) {
+            if inner.phase == Phase::Transcribing {
+                return Err("This recording is being sent".into());
+            }
+            // Nor offered again from memory
+            inner.pending = None;
+        }
+        inner.unsent.remove(file)
+    }
+
     /// Remember where the user dragged the small window.
     pub fn set_widget_position(&self, position: (i32, i32)) {
         let mut inner = self.inner.lock().unwrap();
@@ -475,10 +546,11 @@ pub fn start(app: &AppHandle, trigger: Trigger) {
             inner.note("Add your server and API key in Settings", true);
             None
         } else {
-            match Recorder::start(&inner.settings.microphone) {
-                Ok(recorder) => {
-                    inner.device = Some(recorder.device_name.clone());
-                    inner.recorder = Some(recorder);
+            let choice: Choice = inner.settings.microphone_choice();
+            match Microphones::start(&choice) {
+                Ok(microphones) => {
+                    inner.device = Some(microphones.now().device);
+                    inner.microphones = Some(microphones);
                     inner.trigger = trigger;
                     inner.phase = Phase::Recording;
                     inner.generation += 1;
@@ -505,37 +577,35 @@ fn watch_recording(app: AppHandle, generation: u64, max_seconds: u32) {
         .name("meter".into())
         .spawn(move || loop {
             std::thread::sleep(Duration::from_millis(80));
-            let (live, level, seconds, device) = {
+            let now = {
                 let state = controller(&app);
                 let inner = state.inner.lock().unwrap();
                 if inner.generation != generation || inner.phase != Phase::Recording {
                     return;
                 }
-                match &inner.recorder {
-                    Some(r) => (
-                        r.is_live(),
-                        r.level(),
-                        r.elapsed().as_secs_f32(),
-                        r.device_name.clone(),
-                    ),
+                match &inner.microphones {
+                    Some(microphones) => microphones.now(),
                     None => return,
                 }
             };
-            if !live && opened.elapsed() > MIC_START_TIMEOUT {
+            if !now.live && opened.elapsed() > MIC_START_TIMEOUT {
                 fail(
                     &app,
                     generation,
-                    format!("\"{device}\" is not sending any sound"),
+                    format!("\"{}\" is not sending any sound", now.device),
                 );
                 return;
             }
+            let seconds = now.seconds;
             let _ = app.emit(
                 "level",
                 Level {
-                    live,
-                    level,
+                    live: now.live,
+                    level: now.level,
                     seconds,
                     max_seconds,
+                    device: now.device,
+                    silent: now.silent,
                 },
             );
             if seconds >= max_seconds as f32 {
@@ -553,7 +623,7 @@ pub fn stop(app: &AppHandle) {
         if inner.phase != Phase::Recording {
             return;
         }
-        let Some(recorder) = inner.recorder.take() else {
+        let Some(microphones) = inner.microphones.take() else {
             inner.phase = Phase::Idle;
             return;
         };
@@ -562,7 +632,7 @@ pub fn stop(app: &AppHandle) {
         inner.keys_held = None;
         inner.generation += 1;
         (
-            recorder,
+            microphones,
             inner.generation,
             inner.settings.clone(),
             inner.api_key.clone().unwrap_or_default(),
@@ -571,10 +641,10 @@ pub fn stop(app: &AppHandle) {
     };
     publish(app);
 
-    let (recorder, generation, settings, key, trigger) = job;
+    let (microphones, generation, settings, key, trigger) = job;
     let task_app = app.clone();
     run(app, generation, async move {
-        record_and_send(&task_app, generation, recorder, &settings, &key, trigger).await
+        record_and_send(&task_app, generation, microphones, &settings, &key, trigger).await
     });
 }
 
@@ -619,6 +689,51 @@ pub fn retry(app: &AppHandle) {
     run(app, generation, async move {
         send(&task_app, generation, kept, &settings, &key).await
     });
+}
+
+/// Send one of the recordings that did not go through, from the window that
+/// lists them. Its text goes to the clipboard: the application it was meant
+/// for is no longer the one in front.
+pub fn send_unsent(app: &AppHandle, file: &str) -> Result<(), String> {
+    let job = {
+        let state = controller(app);
+        let mut inner = state.inner.lock().unwrap();
+        if inner.phase != Phase::Idle {
+            return Err("A dictation is in progress".into());
+        }
+        if inner.settings.server_url.is_empty() || inner.api_key.is_none() {
+            return Err("Add your server and API key in the Server tab".into());
+        }
+        let (wav, trigger) = inner.unsent.read(file)?;
+        // One that is only in memory (it could not be written, or is not
+        // to be) makes way, as it does for a new dictation
+        inner.trigger = trigger;
+        inner.phase = Phase::Transcribing;
+        inner.correcting = false;
+        inner.keys_held = None;
+        inner.generation += 1;
+        inner.clear_note();
+        let mut settings = inner.settings.clone();
+        settings.output = OutputMode::Clipboard;
+        (
+            Kept {
+                wav,
+                trigger,
+                file: Some(file.to_string()),
+            },
+            inner.generation,
+            settings,
+            inner.api_key.clone().unwrap_or_default(),
+        )
+    };
+    publish(app);
+
+    let (kept, generation, settings, key) = job;
+    let task_app = app.clone();
+    run(app, generation, async move {
+        send(&task_app, generation, kept, &settings, &key).await
+    });
+    Ok(())
 }
 
 /// Run one transcription in the background and record how it ended.
@@ -672,29 +787,63 @@ enum Outcome {
 async fn record_and_send(
     app: &AppHandle,
     generation: u64,
-    recorder: Recorder,
+    microphones: Microphones,
     settings: &Settings,
     key: &str,
     trigger: Trigger,
 ) -> Outcome {
-    let device = recorder.device_name.clone();
-    let recording = match async_runtime::spawn_blocking(move || recorder.stop()).await {
-        Ok(Ok(recording)) => recording,
+    let heard = match async_runtime::spawn_blocking(move || microphones.stop()).await {
+        Ok(Ok(heard)) => heard,
         Ok(Err(message)) => return Outcome::Failed(message),
         Err(error) => return Outcome::Failed(format!("The recording failed: {error}")),
     };
+
+    let recording = heard.recording;
+    {
+        let state = controller(app);
+        let mut inner = state.inner.lock().unwrap();
+        if inner.generation != generation {
+            return Outcome::Skipped(String::new());
+        }
+        inner.device = Some(heard.device);
+    }
 
     if recording.seconds() < MIN_SECONDS {
         return Outcome::Skipped("Too short".into());
     }
     if recording.peak() < SILENCE_PEAK {
-        return Outcome::Failed(format!("No sound from \"{device}\": is it muted?"));
+        let message = no_sound(&heard.tried);
+        // Too faint to be worth sending, but not a muted microphone: the
+        // file says what it heard
+        if recording.peak() >= MUTED_PEAK {
+            let state = controller(app);
+            let mut inner = state.inner.lock().unwrap();
+            if inner.settings.keep_failed && inner.generation == generation {
+                let _ =
+                    inner
+                        .unsent
+                        .add(&recording.to_wav(), trigger, &message, chrono::Local::now());
+            }
+        }
+        return Outcome::Failed(message);
     }
     let kept = Kept {
         wav: recording.to_wav(),
         trigger,
+        file: None,
     };
     send(app, generation, kept, settings, key).await
+}
+
+/// What to say when no microphone heard anything.
+fn no_sound(tried: &[String]) -> String {
+    match tried {
+        [one] => format!("No sound from \"{one}\": is it muted?"),
+        _ => format!(
+            "No sound from \"{}\": are they muted?",
+            tried.join("\" or \"")
+        ),
+    }
 }
 
 /// Have one recording transcribed and deliver its text.
@@ -707,8 +856,16 @@ async fn send(
 ) -> Outcome {
     // Kept from now until its text is back: a failure, a cancelled wait or
     // a lost connection must not cost the user what they said
-    controller(app).inner.lock().unwrap().pending = Some(kept.clone());
-    let Kept { wav, trigger } = kept;
+    {
+        let state = controller(app);
+        let mut inner = state.inner.lock().unwrap();
+        if inner.generation != generation {
+            return Outcome::Skipped(String::new());
+        }
+        inner.pending = Some(kept.clone());
+        inner.sending = true;
+    }
+    let Kept { wav, trigger, .. } = kept;
     let language = settings.language_for(trigger);
     let enter = settings.presses_enter(trigger);
 
@@ -868,7 +1025,7 @@ fn finish(app: &AppHandle, generation: u64, outcome: Outcome) {
                 inner.uncorrected = (!sent && corrected.is_none()).then_some(delivery);
                 inner.corrected = corrected;
                 inner.correction_error = correction_error;
-                inner.pending = None;
+                inner.sent();
             }
             Outcome::Corrected {
                 text,
@@ -888,11 +1045,17 @@ fn finish(app: &AppHandle, generation: u64, outcome: Outcome) {
                 inner.note(message, false);
             }
             Outcome::Empty => {
+                // The server answered, there is no point in offering to send
+                // it again. The file says what the microphone did hear.
+                inner.keep_as_file("Nothing was heard");
                 inner.pending = None;
                 inner.note("Nothing was heard", false);
             }
             Outcome::Skipped(reason) => inner.note(reason, false),
-            Outcome::Failed(message) => inner.note(message, true),
+            Outcome::Failed(message) => {
+                inner.keep_as_file(&message);
+                inner.note(message, true);
+            }
         }
         inner.erasable.is_some()
     };
@@ -1252,7 +1415,7 @@ fn fail(app: &AppHandle, generation: u64, message: String) {
             return;
         }
         inner.generation += 1;
-        inner.recorder = None; // dropping it stops the capture
+        inner.microphones = None; // dropping them stops the capture
         inner.phase = Phase::Idle;
         inner.note(message, true);
     }
@@ -1270,10 +1433,11 @@ pub fn cancel(app: &AppHandle) {
             return;
         }
         inner.generation += 1;
-        inner.recorder = None; // dropping it stops the capture
+        inner.microphones = None; // dropping them stops the capture
         if let Some(task) = inner.task.take() {
             task.abort(); // also drops the HTTP request
         }
+        inner.keep_as_file("Cancelled");
         inner.phase = Phase::Idle;
         inner.correcting = false;
         inner.keys_held = None;
@@ -1285,6 +1449,17 @@ pub fn cancel(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silence_names_every_microphone_that_was_tried() {
+        let names =
+            |names: &[&str]| no_sound(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(names(&["P1"]), "No sound from \"P1\": is it muted?");
+        assert_eq!(
+            names(&["P1", "Array"]),
+            "No sound from \"P1\" or \"Array\": are they muted?"
+        );
+    }
 
     #[test]
     fn typed_and_pasted_text_can_be_erased() {
