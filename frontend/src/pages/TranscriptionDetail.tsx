@@ -28,6 +28,8 @@ import { InteractiveMarkdown } from '@/components/InteractiveMarkdown';
 import { CopyMarkdownButton } from '@/components/CopyMarkdownButton';
 import { AddToVocabularyModal } from '@/components/AddToVocabularyModal';
 import { TranscriptReviewPanel } from '@/components/TranscriptReviewPanel';
+import { UntranscribedNotice } from '@/components/UntranscribedNotice';
+import { useMonoPlayback } from '@/utils/monoPlayback';
 import { CollectionBadge, knownCollections } from '@/components/CollectionBadge';
 import { TemplateSelector } from '@/components/TemplateSelector';
 import { CustomPromptModal } from '@/components/CustomPromptModal';
@@ -266,6 +268,7 @@ export function TranscriptionDetail() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
   const [audioSrc, setAudioSrc] = useState<string>('');
+  useMonoPlayback(audioRef, audioSrc, transcription?.source_kind === 'desktop');
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [loadAudioProgress, setLoadAudioProgress] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -1697,6 +1700,11 @@ ${summary.content}
             </p>
           </div>
         )}
+
+        <UntranscribedNotice
+          spans={transcription.untranscribed}
+          onSeek={audioBlob ? handleSeekAudio : undefined}
+        />
 
         <TranscriptReviewPanel
           transcription={transcription}

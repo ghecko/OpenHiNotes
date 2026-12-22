@@ -90,6 +90,10 @@ class Transcription(Base):
     # "on a device that is not plugged in".
     source_device_serial: Mapped[str | None] = mapped_column(String(64), nullable=True)
     source_device_model: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Stretches with speech but no text, as VoxHub reports them:
+    #   [{"start": 60.2, "end": 118.2, "reason": "error" | "no_text"}]
+    # NULL when the transcript is complete.
+    untranscribed: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # What the transcription model did with the vocabulary it was sent
     # (context_bias): "used" or "ignored" (the model cannot take one). NULL
     # when no vocabulary was sent.

@@ -360,6 +360,9 @@ class TranscriptionQueue:
                 language = transcription.language
                 recording_type = transcription.recording_type
                 num_speakers = transcription.num_speakers
+                # The desktop app records the microphone and the other end of
+                # the call on two channels
+                tracks = "mic_others" if transcription.source_kind == "desktop" else None
 
             # Notify: processing started
             await self._notify(transcription_id, {
@@ -420,6 +423,7 @@ class TranscriptionQueue:
                         file_path, language=language, diarize=should_diarize, db=db,
                         on_progress=on_progress, on_job_submitted=on_job_submitted,
                         num_speakers=num_speakers, context_bias=context_bias,
+                        tracks=tracks,
                     )
 
                 parsed = TranscriptionService.parse_voxhub_response(voxhub_response)
@@ -457,6 +461,18 @@ class TranscriptionQueue:
                     except Exception as e:
                         logger.warning("Speaker embedding retention failed (non-fatal): %s", e)
 
+                # Alone at the microphone: that voice is the one who recorded
+                if parsed["speaker_tracks"]:
+                    from app.models.user import User
+                    from app.services.speaker_identification import attribute_local_voice
+                    async with AsyncSessionLocal() as db:
+                        owner = await db.get(User, user_id)
+                    if owner is not None:
+                        parsed["speakers"], speaker_matches = attribute_local_voice(
+                            parsed["speakers"], speaker_matches, parsed["speaker_tracks"],
+                            user_id, owner.display_name or owner.email,
+                        )
+
                 async with AsyncSessionLocal() as db:
                     result = await db.execute(
                         select(Transcription).where(Transcription.id == transcription_id)
@@ -467,6 +483,7 @@ class TranscriptionQueue:
                     transcription.speakers = parsed["speakers"]
                     transcription.speaker_matches = speaker_matches or None
                     transcription.audio_duration = parsed["duration"]
+                    transcription.untranscribed = parsed["untranscribed"]
                     if parsed.get("language") and not transcription.language:
                         transcription.language = parsed["language"]
                     transcription.status = TranscriptionStatus.completed

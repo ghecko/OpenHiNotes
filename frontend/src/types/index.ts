@@ -37,7 +37,8 @@ export interface TranscriptionWord {
   word: string;
   start: number;
   end: number;
-  /** CTC alignment score 0..1 (0 = interpolated, not aligned) */
+  /** CTC alignment score 0..1 (0 = interpolated, not aligned); none when the
+   *  transcription model timed the word itself */
   score?: number | null;
 }
 
@@ -50,6 +51,14 @@ export interface TranscriptionSegment {
   confidence?: number | null;
   /** Word timestamps (VoxHub wordalign pipeline only) */
   words?: TranscriptionWord[] | null;
+}
+
+/** A stretch of the recording with speech but no text. */
+export interface UntranscribedSpan {
+  start: number;
+  end: number;
+  /** error: the transcription of it failed; no_text: the model gave none */
+  reason: 'error' | 'no_text';
 }
 
 export type VoiceSource = 'stored' | 'audio' | null;
@@ -74,6 +83,8 @@ export interface SpeakerMatch {
   distance?: number | null;
   confidence?: number | null;
   status: SpeakerMatchStatus;
+  /** Named for being alone at the microphone (desktop app), not by the voice */
+  source?: 'microphone' | null;
   /** Label of the voice profile created when the user confirmed with enrol */
   enrolled_as?: string | null;
 }
@@ -137,6 +148,8 @@ export interface Transcription {
   source_device_model?: string | null;
   /** Where the audio came from; null on combined recordings and rows created before it was recorded. */
   source_kind?: 'device' | 'upload' | 'recording' | 'desktop' | null;
+  /** Holes in the transcript; null when it is complete */
+  untranscribed?: UntranscribedSpan[] | null;
   /** What the transcription model did with the vocabulary it was sent; null when none was sent */
   vocabulary_bias?: 'used' | 'ignored' | null;
   /** The review by the LLM was asked for when the transcription was queued */

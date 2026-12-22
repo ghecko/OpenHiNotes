@@ -124,7 +124,7 @@ fn a_meeting_recording_is_added_to_the_account() {
     let dir = std::env::temp_dir().join(format!("ohn-live-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("Meeting-2026-01-02-030405.flac");
-    let mut writer = FlacWriter::create(&path).unwrap();
+    let mut writer = FlacWriter::create(&path, 1).unwrap();
     let samples: Vec<i32> = (0..5 * 16_000)
         .map(|i| {
             (9_000.0 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 16_000.0).sin()) as i32
