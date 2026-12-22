@@ -1,6 +1,7 @@
 // The microphones of the Dictation tab: the ones to use, in order, the other
 // ones that are plugged in, and the ones never to be used. The app says what
-// each entry stands for right now; this file keeps the two lists until Save.
+// each entry stands for right now. A change applies at once, there is nothing
+// to save.
 
 import { currentTab } from './tabs.js';
 
@@ -41,7 +42,7 @@ function row(name, state, kind, buttons) {
   return item;
 }
 
-export function createMicrophones(changed) {
+export function createMicrophones() {
   let order = [];
   let never = [];
   /** What the app last said, and for which lists */
@@ -62,10 +63,18 @@ export function createMicrophones(changed) {
     }
   }
 
-  function change(nextOrder, nextNever) {
+  async function change(nextOrder, nextNever) {
+    const before = [order, never];
     order = nextOrder;
     never = nextNever;
-    changed();
+    $('microphones-error').textContent = '';
+    try {
+      await invoke('set_microphones', { order, never });
+    } catch (error) {
+      // Show what is in use, not what could not be kept
+      [order, never] = before;
+      $('microphones-error').textContent = String(error);
+    }
     look();
   }
 
@@ -153,12 +162,6 @@ export function createMicrophones(changed) {
   setInterval(lookIfShown, LOOK_EVERY);
 
   return {
-    get order() {
-      return order;
-    },
-    get never() {
-      return never;
-    },
     /** The lists as they are saved. */
     show(savedOrder, savedNever) {
       order = [...savedOrder];

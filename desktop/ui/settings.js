@@ -39,7 +39,7 @@ let hasSavedKey = false;
 const hotkeys = { main: '', second: '', correct: '', erase: '' };
 /** Something in the form differs from what is saved */
 let unsaved = false;
-const microphones = createMicrophones(() => setUnsaved(true));
+const microphones = createMicrophones();
 
 // The second shortcut offers the same languages as the first, after "Same as the first shortcut"
 for (const option of fields.language.options) {
@@ -153,8 +153,6 @@ function collect() {
   return {
     settings: {
       server_url: fields.serverUrl.value,
-      microphones: microphones.order,
-      microphones_never: microphones.never,
       keep_failed: fields.keepFailed.checked,
       language: fields.language.value,
       hotkey: hotkeys.main,

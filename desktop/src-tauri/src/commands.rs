@@ -197,6 +197,9 @@ pub fn save_settings(app: AppHandle, form: SettingsForm) -> Result<SettingsView,
     // The small window's position is not part of the form, nor is what the
     // Meeting tab sets: there, a change applies at once
     settings.widget_position = previous.widget_position;
+    // ... nor the list of microphones, for the same reason
+    settings.microphones = previous.microphones.clone();
+    settings.microphones_never = previous.microphones_never.clone();
     settings.meeting_output = previous.meeting_output.clone();
     settings.meeting_microphone = previous.meeting_microphone.clone();
     settings.meeting_keep_audio = previous.meeting_keep_audio;
@@ -237,7 +240,6 @@ pub fn save_settings(app: AppHandle, form: SettingsForm) -> Result<SettingsView,
 
     // A bar, a bubble, or nothing until the mouse is over the tray icon
     widget::restyle(&app, previous.widget_style);
-    meeting::microphones_changed(&app);
     controller::publish(&app);
     // The Meeting tab shows whether a server and a key are set
     meeting::publish(&app);
@@ -309,8 +311,8 @@ pub async fn test_connection(
     })
 }
 
-/// What the two lists of the form (saved or not) mean with the microphones
-/// that are plugged in right now.
+/// What the two lists of the window mean with the microphones that are
+/// plugged in right now.
 #[tauri::command]
 pub async fn microphones_overview(
     order: Vec<String>,
@@ -323,6 +325,22 @@ pub async fn microphones_overview(
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Change the two lists, at once: the next dictation uses them, and so does
+/// a meeting recording in progress.
+#[tauri::command]
+pub fn set_microphones(
+    app: AppHandle,
+    order: Vec<String>,
+    never: Vec<String>,
+) -> Result<(), String> {
+    app.state::<Controller>().update_settings(|settings| {
+        settings.microphones = config::cleaned_names(order);
+        settings.microphones_never = config::cleaned_names(never);
+    })?;
+    meeting::microphones_changed(&app);
+    Ok(())
 }
 
 /// Have one of the dictations that did not go through transcribed.

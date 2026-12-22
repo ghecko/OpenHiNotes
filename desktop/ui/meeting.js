@@ -215,6 +215,8 @@ function render(next) {
     if (!status.listening) source.shown = 0;
     source.level.style.width = `${Math.round(Math.sqrt(source.shown) * 100)}%`;
   });
+  // Picked once and forgotten, a device by name is not the one of the next place
+  $('meeting-microphone-fixed').hidden = !status.sources[1].preferred;
   renderWaiting();
   renderHotkey();
 }

@@ -137,7 +137,7 @@ impl Choice {
     }
 }
 
-/// How the Dictation tab shows the two lists, saved or not.
+/// How the Dictation tab shows the two lists.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Overview {
     order: Vec<Entry>,

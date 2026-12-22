@@ -58,7 +58,8 @@ default, followed when it changes" and every output by name.
 **Which microphone.** "Automatic": the first one plugged in of
 [your list](#which-microphone) in the Dictation tab, or the Windows default,
 followed when that changes. Or a device by name, before or during a
-recording; the one in use keeps recording until the new one has started. A
+recording: that one is then used whenever it is plugged in, whatever your list says.
+The one in use keeps recording until the new one has started. A
 device that goes away (a headset switched off) leaves silence and is replaced
 the same way; a preferred device that comes back is taken again.
 
@@ -108,7 +109,8 @@ The Dictation tab holds one list for every place you work in:
   another one if the default is never to be used. If the only ones plugged in
   are never to be used, the dictation does not start and says so.
 
-The line above the list says which one would be used now. For instance "Any
+A change of the list applies at once, without **Save**. The line above the
+list says which one would be used now. For instance "Any
 HiDock", then the microphone of the laptop, and the docking station under
 "Never used": the H1 at home, the P1 at the office, the laptop without either.
 

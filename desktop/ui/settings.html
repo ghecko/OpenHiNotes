@@ -49,6 +49,10 @@
           <select id="meeting-microphone"></select>
           <div class="level" aria-hidden="true"><span id="meeting-microphone-level"></span></div>
           <p class="hint" id="meeting-microphone-note"></p>
+          <p class="hint" id="meeting-microphone-fixed" hidden>
+            This one whenever it is plugged in. "Automatic" follows
+            <button type="button" class="link" data-show-tab="dictation">your list of microphones</button> instead.
+          </p>
 
           <p class="hint">
             The levels are live while this tab is on show; nothing is recorded or sent before a recording is started.
@@ -95,9 +99,11 @@
           <p class="hint first">
             One list for every place you work in. The first one that is plugged in is used; when none is, the Windows
             default. If it is muted (Teams can mute a USB microphone for every application), the next one of the list
-            takes over by itself: put the microphone of the computer below the others for that.
+            takes over by itself: put the microphone of the computer below the others for that. A change of the list
+            applies at once.
           </p>
           <p class="result" id="microphone-now" role="status"></p>
+          <p class="result" id="microphones-error" data-kind="error" role="alert"></p>
 
           <div class="devices" id="microphones">
             <h3 id="microphones-order-title">In this order</h3>

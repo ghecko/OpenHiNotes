@@ -306,7 +306,7 @@ impl Settings {
 }
 
 /// Trimmed, without the empty ones and the ones that are there twice.
-fn cleaned_names(names: Vec<String>) -> Vec<String> {
+pub fn cleaned_names(names: Vec<String>) -> Vec<String> {
     let mut kept: Vec<String> = Vec::new();
     for name in names {
         let name = name.trim();

@@ -66,6 +66,7 @@ pub fn run() {
             commands::forget_api_key,
             commands::test_connection,
             commands::microphones_overview,
+            commands::set_microphones,
             commands::unsent_send,
             commands::unsent_discard,
             commands::open_folder,
